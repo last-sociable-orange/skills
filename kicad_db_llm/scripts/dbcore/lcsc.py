@@ -28,6 +28,29 @@ class LookupProblem(RuntimeError):
     """A part could not be looked up, or the lookup returned nothing usable."""
 
 
+class StorefrontRefused(LookupProblem):
+    """The storefront refused to answer at all — a run-level stop, not a bad part.
+
+    ``lcsc-parts`` reports these distinctly now (rate limit, sign-in wall, an
+    over-long Retry-After), and retrying them once per BOM line only deepens the
+    block, so the batch stops the first time it happens.
+    """
+
+
+#: Phrases the lcsc-parts CLI prints when the store answered with a refusal, not data.
+REFUSAL_MARKERS = (
+    "refused the request",
+    "sign-in page",
+    "asked for a long pause",
+    "is rate limiting requests",
+)
+
+
+def is_refusal(text: str) -> bool:
+    """True when a failed child call was a storefront refusal rather than a bad part."""
+    return any(marker in (text or "") for marker in REFUSAL_MARKERS)
+
+
 class Lookup:
     """Resolve part identifiers to :class:`Part` objects."""
 
@@ -135,6 +158,13 @@ class Lookup:
         if completed.returncode != 0:
             detail = (completed.stderr or completed.stdout or "").strip().splitlines()
             tail = " / ".join(detail[-3:]) if detail else "no output"
+            if is_refusal(tail):
+                # Not a bad part: the storefront said no. Stop the batch here rather
+                # than replaying the same refusal once per remaining BOM line.
+                raise StorefrontRefused(
+                    "the storefront refused the batch — wait a minute (or raise "
+                    f"--interval) and rerun. Its answer: {tail}"
+                )
             raise LookupProblem(f"lcsc-parts failed ({completed.returncode}): {tail}")
         try:
             return json.loads(completed.stdout)

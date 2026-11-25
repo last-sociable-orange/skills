@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import schema
 from .config import Config
-from .lcsc import Lookup, LookupProblem
+from .lcsc import Lookup, LookupProblem, StorefrontRefused
 from .libraries import LibrarySet
 from .mapping import Mapping, build_record, decide
 from .parts import BomLine, Part
@@ -35,6 +35,33 @@ class Outcome:
         return self.action in ("blocked", "error")
 
 
+def _prefetch(lookup: Lookup, identifiers: list[str]) -> None:
+    """Ask the storefront once for every part the batch has not looked up yet.
+
+    Before this, ``plan`` called ``fetch([identifier])`` inside the loop: a 40-line BOM
+    was 40 child processes, 40 HTTP requests and 40 chances to be throttled. One call
+    for the whole batch is also what lets a refusal stop the run instead of repeating
+    on every line.
+    """
+    missing: list[str] = []
+    seen: set[str] = set()
+    for identifier in identifiers:
+        key = (identifier or "").upper()
+        if not key or key in seen:
+            continue          # several refs can share one part: ask for it once
+        seen.add(key)
+        if lookup.get(identifier) is None:
+            missing.append(identifier)
+    if not missing:
+        return
+    try:
+        lookup.fetch(missing)
+    except StorefrontRefused:
+        raise                     # run-level stop: the storefront said no
+    except LookupProblem:
+        pass                      # individual misses are reported per line below
+
+
 def plan(
     lines: list[BomLine],
     libs: LibrarySet,
@@ -57,6 +84,7 @@ def plan(
     """
     bundles = bundles or {}
     outcomes: list[Outcome] = []
+    _prefetch(lookup, [line.identifier for line in lines if line.identifier])
     for line in lines:
         outcome = Outcome(line=line)
         outcomes.append(outcome)

@@ -26,7 +26,7 @@ if str(SCRIPTS) not in sys.path:
 
 from dbcore import config as config_mod  # noqa: E402
 from dbcore import report, runner, schema  # noqa: E402
-from dbcore.lcsc import Lookup, LookupProblem  # noqa: E402
+from dbcore.lcsc import Lookup, LookupProblem, StorefrontRefused  # noqa: E402
 from dbcore.libraries import LibraryProblem, LibrarySet  # noqa: E402
 from dbcore.mapping import MODES, decide  # noqa: E402
 from dbcore.parts import BomLine, load_bom  # noqa: E402
@@ -128,7 +128,10 @@ def _write_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _config(args) -> config_mod.Config:
     return config_mod.load(
-        config_path=args.config, libs_root=args.libs_root, database=args.db
+        config_path=args.config,
+        libs_root=args.libs_root,
+        database=args.db,
+        language=getattr(args, "lang", None),
     )
 
 
@@ -306,10 +309,16 @@ def _run_bom(args, *, write: bool) -> int:
         if not _auto_stage(args, config, lookup, bundles):
             return 1
 
-    outcomes = runner.plan(
-        lines, libs, lookup, mode=args.mode, find_existing=_existing_rows(config),
-        bundles=bundles,
-    )
+    try:
+        outcomes = runner.plan(
+            lines, libs, lookup, mode=args.mode, find_existing=_existing_rows(config),
+            bundles=bundles,
+        )
+    except StorefrontRefused as exc:
+        # One line, one exit code: the batch stops instead of replaying the refusal
+        # on every remaining BOM line.
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
     if not write:
         if args.json:
             print(report.dumps(report.plan_json(outcomes)))

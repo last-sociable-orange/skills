@@ -26,13 +26,40 @@ import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+
+def _force_utf8_streams() -> None:
+    """Make the CLI independent of the console code page.
+
+    The storefront returns Chinese category and parameter text on ``zh_CN``. On a
+    Windows console ``sys.stdout`` is the locale codec (cp1252), so the first
+    ``print`` of such a string raised ``UnicodeEncodeError`` and killed the whole
+    lookup — which callers then reported as "no such part". ``errors="replace"``
+    keeps a hostile terminal from ever turning data into a crash; the machine
+    readers use ``--json``, which this does not affect.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if (getattr(stream, "encoding", "") or "").lower().replace("-", "") != "utf8":
+                stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+_force_utf8_streams()
+
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+#: Response cache next to the skill, never in the user's home: a BOM run re-reads the
+#: same parts, and with cooldowns in play an uncached repeat can cost a minute.
+CACHE_DIR = SCRIPTS_DIR.parent / ".cache"
+
 try:
     from lcsc_client import parsers as _parsers
+    from lcsc_client.cache import ResponseCache
     from lcsc_client.service import SearchService
+    from net_policy import DEFAULT_INTERVAL, ResilientSession
 except ImportError as exc:  # a missing dependency, not a missing project
     raise SystemExit(
         "This skill needs Python 3.10+ and the 'requests' package.\n"
@@ -233,9 +260,17 @@ def pick_best(parts: list[dict[str, object]], *, query: str, package: str, quant
 
 class Client:
     def __init__(self, *, language: str, interval: float, timeout: float,
-                 cache_ttl: float = 0) -> None:
-        self.service = SearchService(language, timeout=timeout, min_interval=interval,
-                                     cache_ttl=cache_ttl)
+                 cache_ttl: float = 0, max_wait: float = 90.0) -> None:
+        # The session carries the backoff policy (see net_policy.py): shared per-origin
+        # cooldowns, Retry-After, and a sign-in page is reported instead of retried.
+        # With cooldowns in play a repeat lookup can cost a minute, so the vendored
+        # response cache is switched on by default for the batch case.
+        cache = ResponseCache(CACHE_DIR, cache_ttl) if cache_ttl > 0 else None
+        session = ResilientSession(timeout=timeout, min_interval=interval, cache=cache,
+                                   max_total_wait=max_wait)
+        self.service = SearchService(language, timeout=timeout,
+                                     min_interval=session.min_interval,
+                                     cache_ttl=cache_ttl, session=session)
         self.language = language
 
     def search(self, query: str, *, page: int = 1, category: str = "") -> dict[str, object]:
@@ -251,7 +286,15 @@ class Client:
         match = next((item for item in page.items
                       if item.base.distributor_product_number == part.upper()), None)
         if match is None:
-            raise SystemExit(f"No part {part} on {self.service.site}.")
+            # An empty page is not proof the part is missing: the two storefronts hold
+            # different catalogues, and a refused (HTML) response also parses to zero.
+            # The transport raises for refusals, so reaching here means the storefront
+            # answered and simply does not list this number.
+            raise SystemExit(
+                f"{part} is not in {self.service.site}'s catalogue "
+                f"({page.total} result(s) for that number). "
+                "Check the number, or try the other storefront with --lang zh_CN / --lang en_US."
+            )
         enriched, warning = self.service.enrich_safely(match)
         payload = product_payload(enriched, full_parameters=True)
         if warning:
@@ -466,11 +509,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--lang", default="en_US", choices=("en_US", "zh_CN"),
                         help="en_US searches lcsc.com (USD); zh_CN searches szlcsc.com (CNY)")
-    parser.add_argument("--interval", type=float, default=0.35,
-                        help="minimum seconds between storefront requests")
+    parser.add_argument("--interval", type=float, default=DEFAULT_INTERVAL,
+                        help="minimum seconds between storefront requests "
+                             "(raised to 0.5 when positive; lower it only knowingly)")
     parser.add_argument("--timeout", type=float, default=20.0)
     parser.add_argument("--cache-ttl", type=float, default=0.0,
-                        help="seconds to cache detail responses (0 = always fresh)")
+                        help="seconds to cache storefront responses (0 = always fresh). "
+                             "Opt-in: the vendored client only passes cache_ttl on detail "
+                             "requests, and 'detail' resolves each part through an uncached "
+                             "search first, so a BOM run still hits the store per part.")
+    parser.add_argument("--max-wait", type=float, default=90.0,
+                        help="total seconds this call may spend waiting out storefront "
+                             "cooldowns before failing (default 90)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("check", help="report interpreter and the bundled client")
@@ -507,7 +557,8 @@ def main(argv: list[str] | None = None) -> int:
         return selftest()
 
     client = Client(language=args.lang, interval=args.interval,
-                    timeout=args.timeout, cache_ttl=args.cache_ttl)
+                    timeout=args.timeout, cache_ttl=args.cache_ttl,
+                    max_wait=args.max_wait)
     try:
         if args.command == "search":
             payload = client.search(args.query, page=args.page, category=args.category)

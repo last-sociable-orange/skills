@@ -216,6 +216,7 @@ def load(
     config_path: str | Path | None = None,
     libs_root: str | Path | None = None,
     database: str | Path | None = None,
+    language: str | None = None,
 ) -> Config:
     data = copy.deepcopy(DEFAULTS)
     sources: list[str] = []
@@ -240,4 +241,9 @@ def load(
     if database:
         data["database"] = str(Path(database).expanduser())
         sources.append(f"database from command line: {data['database']}")
+    if language:
+        # The CLI flag must beat both the default and the config file, otherwise a part
+        # that only exists on one storefront reads as a missing part.
+        data["language"] = str(language)
+        sources.append(f"language from command line: {data['language']}")
     return Config(data=data, sources=sources)
