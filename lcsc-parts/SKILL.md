@@ -38,10 +38,15 @@ bundled fixtures.
 | `--lang` | Site | Currency | Parameters | Use when |
 |---|---|---|---|---|
 | `en_US` | lcsc.com | `US$` | English (`Resistance`, `Voltage - Supply`) | the design/BOM is in English, or you want USD pricing |
-| `zh_CN` | szlcsc.com | `¥` | Chinese (`阻值`, `工作电压`) | the user writes Chinese or wants CNY prices and domestic stock |
+| `zh_CN` | szlcsc.com | `¥`* | Chinese (`阻值`, `工作电压`) | the user writes Chinese or wants domestic stock and Chinese specs |
 
-The same MPN usually exists on both, but the price ladders, stock and MOQ figures
-differ — state which one a number came from.
+\* Since 2026-11 szlcsc.com serves **no prices to anonymous callers**, so `zh_CN`
+output simply omits price lines and price columns — it reports specifications,
+stock, status and datasheets (public parts catalog + item page). Use
+`--lang en_US` when you do need USD prices.
+
+The same MPN usually exists on both, and the stock figures differ between
+stores — state which one a number came from.
 
 ## Workflow 1 — find parts
 
@@ -53,11 +58,15 @@ python skills/lcsc-parts/scripts/lcsc.py search "100nF 0603 50V" --category 1199
 
 - Argue in **spec terms**, not marketing terms: `10k 0603 1%`, `100nF 0603 50V X7R`,
   `LDO 3.3V 500mA SOT-23-5`, `USB-C receptacle 16P`.
-- The output lists the matching **categories** with counts. The store is
-  category-scoped, so if the top category is wrong, re-run with
-  `--category <id>` from that list.
-- `--page N` walks further pages; both stores return 30 raw rows per page.
-- Exact part number: `search "C25804"` or `detail C25804` (one request, no guessing).
+- The output lists the matching **categories** with counts; re-run with
+  `--category <id>` from that list to narrow to one.
+- `en_US` pages 30 rows at a time (`--page N`). `zh_CN` answers **one page**
+  (up to ~100 rows) — a `--page 2` returns empty on purpose; refine the query
+  or pick a category instead.
+- On `zh_CN`, search rows carry specs and datasheets but no stock/price
+  figures (they print as `-`); run `detail` on a candidate to get its stock,
+  status and full Chinese parameters.
+- Exact part number: `search "C25804"` or `detail C25804` (no guessing).
 
 ## Workflow 2 — verify one part
 
@@ -69,9 +78,12 @@ python skills/lcsc-parts/scripts/lcsc.py detail C8734 C2040 --json
 Check, in this order, before you commit to a part:
 
 1. **Status** — `Active` only. `Obsolete` / `Pre-order` / `No stock` are red flags.
-2. **Stock** ≥ quantity you need (`stock` field).
+   An empty status means the search row does not know; `detail` fills it.
+2. **Stock** ≥ quantity you need (`stock` field). `-`/`null` means "not reported
+   by this source" — run `detail` on `zh_CN`, where only the item page knows.
 3. **MOQ** — the first price tier's `qty` is the minimum order; a 100-piece
    minimum is normal for passives and changes how you quote a 4-piece BOM.
+   (`zh_CN` has no anonymous price tiers, so no MOQ — check the item page.)
 4. **Package** matches the footprint you will use (`0603`, `LQFP-48(7x7)`, …).
 5. **Parameters** — the electrical spec you actually need (voltage rating,
    tolerance, current, temperature range). Read them, don't assume.
@@ -103,7 +115,9 @@ python skills/lcsc-parts/scripts/lcsc.py bom needs.csv --json
 ```
 
 Selection order per line: usable parts first (active, in stock, package match) →
-exact MPN → lowest unit price at the requested quantity → highest stock.
+exact MPN → lowest unit price at the requested quantity → highest stock. On
+`zh_CN` (no anonymous prices) the winner's item page is read so the line still
+reports real stock and status; ranking falls back to exact MPN and package match.
 
 A line is left **unresolved** (`-`) rather than guessed when the storefront's
 answer shares nothing with the query — see the fuzzy-match note under *Limits*.
@@ -112,11 +126,16 @@ Warnings you will see, and what they mean:
 | Warning | Meaning |
 |---|---|
 | `stock N < needed M` | Not enough on hand at the time of the lookup |
-| `min order N > needed M` | MOQ above what the design needs (buy extra or pick another part) |
+| `stock unknown …` | The source reported no stock figure; confirm on the storefront |
+| `min order N > needed M` | MOQ above what the design needs (only when prices exist) |
 | `status is 'Obsolete'` | Do not design it in |
 | `package 'X' does not match 'Y'` | Footprint mismatch — the wrong variant was returned |
 | `no datasheet link` | Verify the part another way before designing it in |
 | `no confident match for …` | Nothing relevant was found; refine the query |
+
+The BOM table carries `Unit` / `Ext.` columns and a `**Total:**` line only when
+the storefront supplies prices (`en_US`). On `zh_CN` those columns are omitted
+rather than filled with dashes.
 
 ## Workflow 4 — design a circuit and emit a BOM
 
@@ -132,7 +151,7 @@ Warnings you will see, and what they mean:
 6. **Report** the BOM table plus: currency and storefront, lookup date, every
    unresolved line, and every MOQ/stock warning. Never hide a warning.
 
-A worked example (all numbers verified in this session, `en_US`):
+A worked example (`en_US`, which is the priced storefront):
 
 ```
 | Ref | Qty | Request | LCSC # | MPN | Package | Unit | Ext. |
@@ -149,44 +168,62 @@ A worked example (all numbers verified in this session, `en_US`):
 `parameters[{name, value}]`. The full contract and the field semantics are in
 [`references/data-model.md`](references/data-model.md).
 
+Price fields are **optional**: on `zh_CN` they are `""`/`[]` because the store
+publishes no anonymous prices. Everything else is populated on both storefronts.
+
 `parameters` are ordered with the headline specs (value, tolerance, power,
 voltage, temperature, package) first, so the first few entries are usually the
 ones that matter.
 
 ## Limits and pitfalls
 
-- **The international store is category-scoped.** A keyword search resolves to
-  one category (the largest match). If the part you want is in another category,
-  pass `--category` from the reported list.
+- **`zh_CN` searches the public EasyEDA parts catalog** (`pro.lceda.cn`), because
+  szlcsc.com's own search API answers anonymous callers with its sign-in centre
+  since 2026-11. The catalog answers part numbers, MPNs and spec keywords with
+  one bounded page, and its `Datasheet` link carries the numeric id used for the
+  item page. Parts without an EasyEDA model still resolve through `detail`
+  (the international store supplies the same numeric id).
+- **`zh_CN` has no prices** — the store publishes none to anonymous callers. The
+  output omits price lines and columns instead of printing `-`; stock, status,
+  parameters and datasheets all still come through. Use `en_US` if you need
+  USD prices.
+- **The international list is keyword-scoped** (2026-11-27): `--category` on
+  `en_US` is reported for context but currently does not narrow the rows, so a
+  multi-spec keyword can fuzzy-match — check the description, and let `bom`'s
+  confidence gate reject nonsense.
 - **Nonsense queries are not "no results".** lcsc.com answers a meaningless
   keyword with a fuzzy match across thousands of unrelated products. `bom`
   refuses such a candidate; when you use `search` yourself, check that the
   category and description actually match what you asked for.
-- **Result sets are capped at 5000** on the international store, and 30 rows come
-  back per page on both. Narrow the query or use a category instead of paging
-  deep.
-- **Prices and stock are snapshots**, not quotes. `US$0.0016@100` means "0.16 cents
-  each when buying 100"; `from` prices in the table are the cheapest tier entry.
+- **Result sets are capped at 5000** on the international store; pages hold 30
+  rows (`en_US`) or one page up to ~100 rows (`zh_CN`). Narrow the query or use
+  a category instead of paging deep.
+- **Stock and (where available) prices are snapshots**, not quotes.
+  `US$0.0016@100` means "0.16 cents each when buying 100"; `from` prices in the
+  table are the cheapest tier entry.
 - **No JLCPCB "basic/extended" flag.** This tool reports LCSC data only; if the
   board will be assembled by JLCPCB, confirm part availability in JLCPCB's own
   parts library before relying on it.
-- **No login, no account, no personal data.** The endpoints are the public
-  storefront front ends (documented in the project's `docs/PROTOCOL.md`), so they
-  can change without notice; if a call starts failing structurally, re-run the
-  project's `tools/probe_endpoints.py`.
-- **Be polite.** Default 350 ms between requests (`--interval`). Do not run a
-  search loop over hundreds of queries; refine instead.
-- `zh_CN` spends two requests per detailed part (search row + item page). Search
-  rows alone already carry price, stock and the datasheet.
+- **No login, no account, no personal data.** The endpoints are public
+  storefront/catalog front ends (documented in the project's `docs/PROTOCOL.md`),
+  so they can change without notice; if a call starts failing structurally,
+  re-run the project's `tools/probe_endpoints.py`.
+- **Be polite.** Default pacing is 1 s between requests (`--interval`, floor
+  0.5 s when positive). Do not run a search loop over hundreds of queries;
+  refine instead.
+- `zh_CN` spends two requests per detailed part (catalog row + item page);
+  `en_US` search is two requests per page, detail one.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
 | `This skill needs Python 3.10+ and the 'requests' package` | run with an interpreter that has `requests`, or `pip install requests` |
+| `… answered with a sign-in page` | szlcsc.com walled that endpoint for anonymous callers; use the other storefront (`--lang en_US` / `--lang zh_CN`) and report it — the client is not supposed to hit walls anymore |
 | `LCSC is rate limiting requests` | wait the suggested seconds, then retry once; don't tighten `--interval` |
 | Empty result list | drop constraints (drop the tolerance, widen the package), or the value may not exist on that storefront |
 | Wrong-looking parts | add `--category`, or search by exact MPN / LCSC number |
+| `stock -` in a `zh_CN` search row | not an error — the catalog carries no stock figure; run `detail` on the part |
 | `stock 0` everywhere | the part exists but is out of stock; pick an equivalent MPN |
 | Datasheet link 404s | give the user `product_url` instead; do not fabricate a datasheet URL |
 

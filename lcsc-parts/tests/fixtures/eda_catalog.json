@@ -1,0 +1,65 @@
+{
+ "code": 0,
+ "success": true,
+ "result": [
+  {
+   "uuid": "b948db94476e4027ac8953235755ec96",
+   "title": "0603waf1002t5e",
+   "description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;",
+   "display_title": "0603WAF1002T5E",
+   "product_code": "C25804",
+   "images": [
+    "https://alimg.szlcsc.com/upload/public/product/middle/20250618/A8DD5FF53E8BE3A05CC533FBBE26BF71.jpg"
+   ],
+   "attributes": {
+    "LCSC Part Name": "厚膜电阻 10kΩ ±1% 100mW",
+    "Supplier Part": "C25804",
+    "Manufacturer": "UNI-ROYAL(厚声)",
+    "Manufacturer Part": "0603WAF1002T5E",
+    "Supplier Footprint": "0603",
+    "JLCPCB Part Class": "Basic Part",
+    "Datasheet": "https://item.szlcsc.com/datasheet/0603WAF1002T5E/26547.html",
+    "Supplier": "LCSC",
+    "Add into BOM": "yes",
+    "Convert to PCB": "yes",
+    "Symbol": "e23085a8f904493eb2ce369cbc1b267c",
+    "Designator": "R?",
+    "Footprint": "50b4943912284dab97752312e589e9e2",
+    "3D Model": "fc143cca1e79419f9cd78b61e9279f08",
+    "3D Model Title": "R0603",
+    "3D Model Transform": "31.8897,63.7794,0,90,0,0,0,0,0",
+    "Type": "厚膜电阻",
+    "Value": "10kΩ",
+    "Tolerance": "±1%",
+    "Power(Watts)": "100mW",
+    "Voltage-Supply(Max)": "75V",
+    "Temperature Coefficient": "±100ppm/℃",
+    "Operating Temperature": "-55℃~+155℃",
+    "Name": "={Value}"
+   },
+   "tags": {
+    "parent_tag": {
+     "uuid": "8c8194fd9d1c41dfa56772c13dc7cff6",
+     "name": "Resistors",
+     "name_cn": "电阻"
+    },
+    "child_tag": {
+     "uuid": "a9e1db3973044222a2bbd5acdeaef2e4",
+     "name": "Chip Resistor - Surface Mount",
+     "name_cn": "贴片电阻"
+    }
+   },
+   "footprint": {
+    "uuid": "50b4943912284dab97752312e589e9e2",
+    "title": "r0603",
+    "display_title": "R0603"
+   },
+   "symbol": {
+    "uuid": "e23085a8f904493eb2ce369cbc1b267c",
+    "title": "0603waf1002t5e",
+    "display_title": "0603WAF1002T5E"
+   },
+   "source": ""
+  }
+ ]
+}

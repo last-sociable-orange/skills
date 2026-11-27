@@ -29,9 +29,18 @@ Reference files read: `eda/easyeda_import.py` (source parsing) and `eda/kicad.py
 | Stroke width/style | field width × UNIT, styles `0..3 → default/dash/dot/dash_dot` | same | emitted per shape |
 | Circle | `C`: radius = field 3 for both axes | same | — |
 | Ellipse | `E` with `rx != ry` → **tessellated polyline** | same (sagitta-based vertex count) | warning recorded |
+| Polyline / polygon | `PL`/`PG` point list; `PG` is a polygon | same; `PG` gets its closing point | every `PG` in 18 recorded parts closes |
+| Path (`PT`, `A`) | SVG path → contours, curves flattened | same; a `Z` closes the contour | C965839's 6 triangles, C163691's 4 arcs |
+| Closing rule | append the first point when `PG`, or when the fill is not `none` | same (also for a path already closed by `Z`) | filled shapes end where they start |
+| Curve flattening | Bézier and elliptical arcs sampled to a tolerance | same — 0.005 mm, sagitta-based arc step | arc end points exact to 1e-6; inductor humps bulge 4.25 units |
 | Fill type | `background` if mean RGB ≥ 192 else `outline`, `none` when absent | same | — |
 | Text | `(at x y rotation*10)`, justify mapped from start/end | same | — |
 | Unsupported op | raises / records | skipped **with a warning**, never silent | manifest lists them |
+
+Path parsing is the part that quietly loses geometry: taking only a command's end point
+turns a curve into a straight line, and treating `PT` as decoration deletes the shape
+outright. `A` and `PT` share a parser here, differing only in where their stroke block
+starts (field 3 for `A`, field 2 for `PT`).
 
 ## Layers (footprint)
 
@@ -62,12 +71,14 @@ native.
 ## Verification commands
 
 ```bash
-python scripts/lcsc_libs.py selftest            # 24 offline geometry/writer checks
-pytest tests -q                                 # 35 offline tests
+python scripts/lcsc_libs.py selftest            # 29 offline geometry/writer checks
+pytest tests -q                                 # 46 offline tests
 kicad-cli sym upgrade --output out lib.kicad_sym   # parse (from a shell, not Python)
 kicad-cli sym export svg --output out lib.kicad_sym
 kicad-cli fp  upgrade --output out dir.pretty
 ```
 
-Current state: all three libraries parse and render; every pin's far end sits on the
-body edge (0.000 mm) for all five fixtures; bodies centred at (0, 0).
+Current state: all eight fixture libraries parse and render; every pin's far end sits on
+the body edge (0.000 mm); bodies centred at (0, 0); every `PT`/`A`/`PG` shape in the 18
+recorded parts reaches the output (41 shapes on the MOSFET, 16 on the dual LED, 4 arcs on
+the inductor).

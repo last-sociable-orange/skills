@@ -156,21 +156,45 @@ class TransportPolicyTests(unittest.TestCase):
                          net_policy.MIN_INTERVAL_FLOOR)
         self.assertEqual(ResilientSession(timeout=5.0, min_interval=3).min_interval, 3.0)
 
+    def test_item_page_html_is_not_a_refusal(self):
+        """The szlcsc item page is legitimately HTML; it must pass through.
+
+        The refusal heuristic exists for the JSON endpoints, where an HTML body
+        means the rate limiter answered. Applied to an ``.html`` path it used
+        to retry the item page five times and then report a throttle that
+        never happened.
+        """
+        page = b"<!DOCTYPE html><html><body>product __NEXT_DATA__</body></html>"
+        with serve(lambda path: (200, {}, page)) as (base, hits):
+            body = self.session().get_bytes(f"{base}/product/26547.html")
+            self.assertTrue(body.startswith(b"<!DOCTYPE html>"))
+            self.assertEqual(hits["n"], 1, "an HTML page on an .html path is a valid answer")
+
     def test_response_cache_serves_a_repeat_lookup(self):
         """A second identical request must not reach the storefront again."""
-        import tempfile
+        import shutil
+        import uuid
 
         from lcsc_client.cache import ResponseCache
 
-        with tempfile.TemporaryDirectory() as folder, \
-                serve(lambda path: (200, {}, JSON_BODY)) as (base, hits):
-            cache = ResponseCache(folder, ttl=3600)
-            session = ResilientSession(timeout=5.0, min_interval=0, cache=cache)
-            url = f"{base}/component/C1"
-            first = session.get_json(url, cache_ttl=3600)
-            second = session.get_json(url, cache_ttl=3600)
-            self.assertEqual(first, second)
-            self.assertEqual(hits["n"], 1, "the cached request still hit the network")
+        # tempfile-based scratch dirs are mode-0700, which locked-down Windows
+        # sandboxes refuse to write into (upstream's conftest hit the same
+        # thing), so the scratch directory inherits this tree's ACL instead.
+        root = Path(__file__).resolve().parents[1] / ".tmp" / "tests"
+        root.mkdir(parents=True, exist_ok=True)
+        folder = root / uuid.uuid4().hex[:12]
+        folder.mkdir()
+        try:
+            with serve(lambda path: (200, {}, JSON_BODY)) as (base, hits):
+                cache = ResponseCache(folder, ttl=3600)
+                session = ResilientSession(timeout=5.0, min_interval=0, cache=cache)
+                url = f"{base}/component/C1"
+                first = session.get_json(url, cache_ttl=3600)
+                second = session.get_json(url, cache_ttl=3600)
+                self.assertEqual(first, second)
+                self.assertEqual(hits["n"], 1, "the cached request still hit the network")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 if __name__ == "__main__":

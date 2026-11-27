@@ -1,0 +1,183 @@
+{
+ "code": 0,
+ "success": true,
+ "result": [
+  {
+   "uuid": "7d0a4241f13846d38eb1c0e45cc6ecf8",
+   "title": "frc0603f1002ts",
+   "description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;",
+   "display_title": "FRC0603F1002TS",
+   "product_code": "C2906982",
+   "images": [
+    "https://alimg.szlcsc.com/upload/public/product/middle/20250828/7772A837EA7A024D7070FD0B5E7BAD89.jpg"
+   ],
+   "attributes": {
+    "LCSC Part Name": "10kΩ ±1% 100mW 厚膜电阻",
+    "Supplier Part": "C2906982",
+    "Manufacturer": "FOJAN(富捷)",
+    "Manufacturer Part": "FRC0603F1002TS",
+    "Supplier Footprint": "0603",
+    "JLCPCB Part Class": "Extended Part",
+    "Datasheet": "https://item.szlcsc.com/datasheet/FRC0603F1002TS/3180495.html",
+    "Supplier": "LCSC",
+    "Add into BOM": "yes",
+    "Convert to PCB": "yes",
+    "Symbol": "6f0807512d0a4d008dba7f2dbd7b295d",
+    "Designator": "R?",
+    "Footprint": "50b4943912284dab97752312e589e9e2",
+    "3D Model": "fc143cca1e79419f9cd78b61e9279f08",
+    "3D Model Title": "R0603",
+    "3D Model Transform": "31.8897,63.7794,0,90,0,0,0,0,0",
+    "Type": "厚膜电阻",
+    "Value": "10kΩ",
+    "Tolerance": "±1%",
+    "Power(Watts)": "100mW",
+    "Voltage-Supply(Max)": "75V",
+    "Temperature Coefficient": "±100ppm/℃",
+    "Operating Temperature": "-55℃~+155℃",
+    "Name": "={Value}"
+   },
+   "tags": {
+    "parent_tag": {
+     "uuid": "8c8194fd9d1c41dfa56772c13dc7cff6",
+     "name": "Resistors",
+     "name_cn": "电阻"
+    },
+    "child_tag": {
+     "uuid": "a9e1db3973044222a2bbd5acdeaef2e4",
+     "name": "Chip Resistor - Surface Mount",
+     "name_cn": "贴片电阻"
+    }
+   },
+   "footprint": {
+    "uuid": "50b4943912284dab97752312e589e9e2",
+    "title": "r0603",
+    "display_title": "R0603"
+   },
+   "symbol": {
+    "uuid": "6f0807512d0a4d008dba7f2dbd7b295d",
+    "title": "frc0603f1002ts",
+    "display_title": "FRC0603F1002TS"
+   },
+   "source": ""
+  },
+  {
+   "uuid": "3840b7e554aa441f90223c083eebd79a",
+   "title": "rt0603brd0710kl",
+   "description": "电阻类型:薄膜电阻;阻值:10kΩ;精度:±0.1%;功率:100mW;工作电压:75V;温度系数:±25ppm/℃;",
+   "display_title": "RT0603BRD0710KL",
+   "product_code": "C95204",
+   "images": [
+    "https://alimg.szlcsc.com/upload/public/product/middle/20250726/508DC9E307B3FFAB08A6C6593D2F6E2A.jpg"
+   ],
+   "attributes": {
+    "LCSC Part Name": "薄膜电阻 10kΩ ±0.1% 100mW",
+    "Supplier Part": "C95204",
+    "Manufacturer": "YAGEO(国巨)",
+    "Manufacturer Part": "RT0603BRD0710KL",
+    "Supplier Footprint": "0603",
+    "JLCPCB Part Class": "Extended Part",
+    "Datasheet": "https://item.szlcsc.com/datasheet/RT0603BRD0710KL/96405.html",
+    "Supplier": "LCSC",
+    "Add into BOM": "yes",
+    "Convert to PCB": "yes",
+    "Symbol": "f17789ddcff54c04bdd7627904b2daa3",
+    "Designator": "R?",
+    "Footprint": "50b4943912284dab97752312e589e9e2",
+    "3D Model": "fc143cca1e79419f9cd78b61e9279f08",
+    "3D Model Title": "R0603",
+    "3D Model Transform": "31.8897,63.7794,0,90,0,0,0,0,0",
+    "Type": "薄膜电阻",
+    "Value": "10kΩ",
+    "Tolerance": "±0.1%",
+    "Power(Watts)": "100mW",
+    "Voltage-Supply(Max)": "75V",
+    "Temperature Coefficient": "±25ppm/℃",
+    "Operating Temperature": "-55℃~+155℃",
+    "Name": "={Value}"
+   },
+   "tags": {
+    "parent_tag": {
+     "uuid": "8c8194fd9d1c41dfa56772c13dc7cff6",
+     "name": "Resistors",
+     "name_cn": "电阻"
+    },
+    "child_tag": {
+     "uuid": "a9e1db3973044222a2bbd5acdeaef2e4",
+     "name": "Chip Resistor - Surface Mount",
+     "name_cn": "贴片电阻"
+    }
+   },
+   "footprint": {
+    "uuid": "50b4943912284dab97752312e589e9e2",
+    "title": "r0603",
+    "display_title": "R0603"
+   },
+   "symbol": {
+    "uuid": "f17789ddcff54c04bdd7627904b2daa3",
+    "title": "rt0603brd0710kl",
+    "display_title": "RT0603BRD0710KL"
+   },
+   "source": ""
+  },
+  {
+   "uuid": "1709464c13d4491cb76f0ceb913e81f7",
+   "title": "frc0603j103 ts",
+   "description": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±5%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;",
+   "display_title": "FRC0603J103 TS",
+   "product_code": "C2930027",
+   "images": [
+    "https://alimg.szlcsc.com/upload/public/product/middle/20230107/F50986C6E6D498B0168941639259B4E4.jpg"
+   ],
+   "attributes": {
+    "LCSC Part Name": "10kΩ ±5% 100mW 厚膜电阻",
+    "Supplier Part": "C2930027",
+    "Manufacturer": "FOJAN(富捷)",
+    "Manufacturer Part": "FRC0603J103 TS",
+    "Supplier Footprint": "0603",
+    "JLCPCB Part Class": "Extended Part",
+    "Datasheet": "https://item.szlcsc.com/datasheet/FRC0603J103%2520TS/3266960.html",
+    "Supplier": "LCSC",
+    "Add into BOM": "yes",
+    "Convert to PCB": "yes",
+    "Symbol": "5eaf9ff4cb2447b9bd22eacaf28ddcb8",
+    "Designator": "R?",
+    "Footprint": "50b4943912284dab97752312e589e9e2",
+    "3D Model": "fc143cca1e79419f9cd78b61e9279f08",
+    "3D Model Title": "R0603",
+    "3D Model Transform": "31.8897,63.7794,0,90,0,0,0,0,0",
+    "Type": "厚膜电阻",
+    "Value": "10kΩ",
+    "Tolerance": "±5%",
+    "Power(Watts)": "100mW",
+    "Voltage-Supply(Max)": "75V",
+    "Temperature Coefficient": "±100ppm/℃",
+    "Operating Temperature": "-55℃~+155℃",
+    "Name": "={Value}"
+   },
+   "tags": {
+    "parent_tag": {
+     "uuid": "8c8194fd9d1c41dfa56772c13dc7cff6",
+     "name": "Resistors",
+     "name_cn": "电阻"
+    },
+    "child_tag": {
+     "uuid": "a9e1db3973044222a2bbd5acdeaef2e4",
+     "name": "Chip Resistor - Surface Mount",
+     "name_cn": "贴片电阻"
+    }
+   },
+   "footprint": {
+    "uuid": "50b4943912284dab97752312e589e9e2",
+    "title": "r0603",
+    "display_title": "R0603"
+   },
+   "symbol": {
+    "uuid": "5eaf9ff4cb2447b9bd22eacaf28ddcb8",
+    "title": "frc0603j103ts",
+    "display_title": "FRC0603J103TS"
+   },
+   "source": ""
+  }
+ ]
+}

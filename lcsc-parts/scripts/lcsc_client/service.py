@@ -6,7 +6,7 @@ show.  The GUI calls this from a worker thread; the backend serialises its own
 requests, so concurrent calls are safe but never parallel.
 """
 
-# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 60c89f8.
+# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 4afcfc9.
 # Do not edit: refresh with scripts/refresh_client.py.
 from __future__ import annotations
 

@@ -5,16 +5,18 @@ site-specific lives here: the price ladder grammar, the 32 parameter slots, the
 ``Value`` derivation, the status wording and the image handling.
 """
 
-# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 60c89f8.
+# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 4afcfc9.
 # Do not edit: refresh with scripts/refresh_client.py.
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Any
 
 from .errors import DetailError, ParseError
 from .models import PARAM_COUNT, ProductInfo
 
+from .base import Category
 from .text import (
     derive_value,
     format_price,
@@ -405,17 +407,145 @@ def apply_domestic_detail(product: ProductInfo, webdata: dict[str, Any]) -> Prod
     product.base.keywords = product.base.keywords or long_text(record.get("remark"), 4000)
     product.base.package = text(record.get("encapsulationModel"), 120) or product.base.package
     product.base.manufacturer = text(record.get("productGradePlateName"), 160) or product.base.manufacturer
+    # A bare part (resolved through the international identity fallback) arrives
+    # without an MPN; the item page is authoritative for it.
+    product.mpn = product.mpn or text(record.get("productModel"), 160)
     if record.get("fileTypeVOList") is not None or record.get("productName"):
         # Only trust the item page's stop-sale flags when it reports them.
         if record.get("productCycle"):
             product.base.part_status = domestic_status(record)
-    stock = _stock(webdata.get("totalStockNumber"), record.get("validStockNumber"),
-                   record.get("stockNumber"))
+    # ``validStockNumber`` is the 现货 figure the storefront displays next to the
+    # buy box; ``webData.totalStockNumber`` is a different breakdown (10 for
+    # C8734 while 现货 is 21631), so it is the last resort, not the first.
+    stock = _stock(record.get("validStockNumber"), record.get("stockNumber"),
+                   webdata.get("totalStockNumber"))
     if stock != "0" or product.base.qty_available in ("", "0"):
         product.base.qty_available = stock
     product.base.datasheet_url = domestic_datasheet(webdata) or product.base.datasheet_url
     product.source_product_id = product_id(record.get("productId")) or product.source_product_id
+    # A bare part (resolved through the international identity fallback) has no
+    # catalog row, so link it to the item page that was just read.
+    if product.source_product_id and not product.base.product_url:
+        product.base.product_url = \
+            f"https://item.szlcsc.com/{product.source_product_id}.html"
     product.detail_state = "enriched"
+    return product
+
+
+# ---------------------------------------------------------------------------
+# EDA catalog (the domestic search source since the 2026-11 sign-in wall)
+# ---------------------------------------------------------------------------
+
+#: Catalog attribute keys that carry identity or library metadata, not specs.
+_EDA_META_ATTRIBUTES = frozenset({
+    "LCSC Part Name", "Supplier Part", "Supplier", "Manufacturer",
+    "Manufacturer Part", "Supplier Footprint", "Datasheet", "Name",
+    "Add into BOM", "Convert to PCB", "Symbol", "Footprint",
+    "3D Model", "3D Model Title", "3D Model Transform", "Designator",
+})
+
+#: The catalog names the value parameter ``Value`` where the storefronts say
+#: ``Resistance``/``阻值``; it takes part in the KiCad ``Value`` derivation.
+_EDA_VALUE_PARAMETER_NAMES = VALUE_PARAMETER_NAMES | {"value"}
+
+#: The datasheet attribute is the stable viewer link
+#: ``https://item.szlcsc.com/datasheet/{model}/{productId}.html``; the numeric
+#: id it embeds opens the item page, exactly as LCSC3D resolves it.
+_EDA_DATASHEET_ID = re.compile(r"/([0-9]{1,18})\.html(?:\?|$)")
+
+
+def eda_datasheet_identity(datasheet: Any) -> str:
+    """The numeric product id embedded in a catalog datasheet viewer URL."""
+    match = _EDA_DATASHEET_ID.search(datasheet if isinstance(datasheet, str) else "")
+    return match.group(1) if match else ""
+
+
+def eda_row_category(row: dict[str, Any]) -> str:
+    """The catalog row's child-tag uuid — the id a ``--category`` narrows to."""
+    tags = row.get("tags")
+    child = tags.get("child_tag") if isinstance(tags, dict) else None
+    return text(child.get("uuid"), 64) if isinstance(child, dict) else ""
+
+
+def eda_categories(rows: Any) -> list[Category]:
+    """Aggregate the child tags of *rows* into a largest-first facet list."""
+    names: dict[str, str] = {}
+    counts: dict[str, int] = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        tags = row.get("tags")
+        child = tags.get("child_tag") if isinstance(tags, dict) else None
+        if not isinstance(child, dict):
+            continue
+        value = text(child.get("uuid"), 64)
+        name = text(child.get("name_cn") or child.get("name"), 120)
+        if not value or not name:
+            continue
+        counts[value] = counts.get(value, 0) + 1
+        names.setdefault(value, name)
+    found = [Category(id=value, name=names[value], count=counts[value])
+             for value in counts]
+    found.sort(key=lambda item: -item.count)
+    return found
+
+
+def eda_catalog_product(row: dict[str, Any]) -> ProductInfo | None:
+    """Map one EasyEDA catalog row, or ``None`` when it is not a part.
+
+    Since 2026-11 the storefront's search API answers anonymous callers with
+    the JLC sign-in centre instead of JSON, so the domestic search reads this
+    catalog instead. It is anonymous, answers part numbers, MPNs and spec
+    keywords, and its ``Datasheet`` attribute embeds the numeric id the item
+    page needs. It carries **no price ladder and no stock figure**: an empty
+    ``UnitPrice``/``QtyAvailable`` means "unknown here", never "free"/"zero",
+    and ``detail`` fills both from the item page.
+    """
+    if not isinstance(row, dict):
+        return None
+    part = part_number(row.get("product_code"))
+    if not part:
+        return None
+    attrs = row.get("attributes")
+    attrs = attrs if isinstance(attrs, dict) else {}
+    mpn = text(attrs.get("Manufacturer Part"), 160) or text(row.get("title"), 160)
+    child = row.get("tags")
+    child = child.get("child_tag") if isinstance(child, dict) else None
+    category = text(child.get("name_cn") or child.get("name"), 120) if isinstance(child, dict) else ""
+
+    pairs = order_parameters(
+        ((name, value) for name, value in _pairs_from_map(attrs)
+         if name not in _EDA_META_ATTRIBUTES),
+        KEY_SPEC_ORDER_EN,
+    )
+    datasheet = public_url(attrs.get("Datasheet"))
+    identity = eda_datasheet_identity(datasheet)
+
+    product = ProductInfo()
+    base = product.base
+    base.id = _identity(category, mpn, part)
+    base.description = text(attrs.get("LCSC Part Name"), 500) or mpn or part
+    base.keywords = long_text(row.get("description"), 4000)
+    base.value = text(derive_value(mpn, pairs, _EDA_VALUE_PARAMETER_NAMES), 160) or mpn
+    base.manufacturer = text(attrs.get("Manufacturer"), 160)
+    base.manufacturer_product_number = mpn or part
+    base.package = text(attrs.get("Supplier Footprint"), 120)
+    # The catalog carries no lifecycle or stock signal; "" means "unknown
+    # until the item page is read", which apply_domestic_detail fills in.
+    base.part_status = ""
+    base.qty_available = ""
+    base.distributor = "LCSC"
+    base.distributor_product_number = part
+    base.unit_price = ""
+    base.product_url = f"https://item.szlcsc.com/{identity}.html" if identity else (
+        f"https://so.szlcsc.com/global.html?k={part}"
+    )
+    base.datasheet_url = datasheet
+
+    product.params = parameter_slots(pairs)
+    product.source_product_id = identity
+    product.source_parameters = all_parameters(pairs)
+    product.detail_state = "search"
     return product
 
 

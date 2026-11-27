@@ -73,6 +73,35 @@ def run_selftest(fixtures: Path) -> int:
         raise SelftestFailure("symbol library must end its symbol with (embedded_fonts no)")
     checks += 4
 
+    # -- path and arc drawing ops ------------------------------------------
+    # `PT` (path) and `A` (arc) records are drawn geometry. Skipping them is how a
+    # symbol loses its lines: C965839 lost both diode bodies and every arrow.
+    led = _fixture(fixtures, "C965839")
+    led_symbol = parse_symbol(led)
+    if led_symbol is None:
+        raise SelftestFailure("C965839 should have a symbol")
+    if [warning for warning in led_symbol.warnings if "skipped" in warning]:
+        raise SelftestFailure(f"C965839 lost drawing ops: {led_symbol.warnings}")
+    if len(led_symbol.polylines) != 16:
+        raise SelftestFailure(
+            f"C965839 should draw 16 polylines, got {len(led_symbol.polylines)}")
+    closed = [poly for poly in led_symbol.polylines
+              if len(poly.points) == 4 and poly.points[0] == poly.points[-1]]
+    if len(closed) != 6:
+        raise SelftestFailure(f"C965839 should have 6 closed triangles, got {len(closed)}")
+    checks += 3
+
+    arc_symbol = parse_symbol(_fixture(fixtures, "C163691"))
+    if arc_symbol is None or len(arc_symbol.polylines) != 4:
+        raise SelftestFailure("C163691 should draw four arc humps")
+    for poly in arc_symbol.polylines:
+        xs = [point[0] for point in poly.points]
+        if len(poly.points) < 5:
+            raise SelftestFailure("C163691 arcs must be flattened, not truncated")
+        if abs((max(xs) - min(xs)) - 7.965) > TOLERANCE:
+            raise SelftestFailure("C163691 arc chord width is wrong")
+    checks += 2
+
     # -- footprint conversion ---------------------------------------------
     footprint = easyfp.parse_footprint(result)
     if footprint is None or len(footprint.pads) != 2:

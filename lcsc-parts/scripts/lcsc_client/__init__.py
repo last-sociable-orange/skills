@@ -1,6 +1,6 @@
 """Self-contained LCSC / SZLCSC client used by the lcsc-parts skill.
 
-Vendored from KiCad LibGen LCSC 1.0.0 at commit 60c89f8 on 2026-11-21.
+Vendored from KiCad LibGen LCSC 1.0.0 at commit 4afcfc9 on 2026-11-27.
 Do not edit these modules by hand: run ``scripts/refresh_client.py`` instead.
 Provenance and the list of dropped modules are in ``README.md``.
 """

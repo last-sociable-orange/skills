@@ -34,8 +34,9 @@ python scripts/lcsc_libs.py selftest    # offline: 24 geometry/writer checks, no
 ```
 
 `selftest` is the fast sanity gate: it asserts R0603 pad geometry (0.8065 × 0.8640 mm
-at ±0.7534 mm) and LQFP-48 pitch (0.5 mm) straight from the recorded fixtures, so a
-broken conversion is caught without touching the network.
+at ±0.7534 mm) and LQFP-48 pitch (0.5 mm) straight from the recorded fixtures, that the
+LED/inductor drawing ops reach the output, so a broken conversion is caught without
+touching the network.
 
 ## Fetch a part
 
@@ -83,6 +84,8 @@ A fetch can succeed partially. These warnings have specific meanings:
 | `no symbol published for this part` | EasyEDA has no symbol for this part (seen on 7 of 18 sampled parts). Footprint and STEP may still exist. |
 | `no 3D model published for this part` | No STEP; the footprint is written without a `(model …)` block |
 | `datasheet: no datasheet link published` | The storefront lists no PDF |
+| `skipped unsupported symbol op '…'` | A symbol drawing op outside the mapped set was dropped — report it rather than pretending the symbol is complete |
+| `PT record has no usable path` | A path record carried no drawable coordinates |
 | `skipped unsupported footprint op '…'` | An op outside the mapped set was dropped — report it rather than pretending the footprint is complete |
 | `an ellipse was approximated by a circle` | Kirsch/oval drawing detail lost |
 | `the footprint has no silkscreen drawing` | Source has no silk; not an error |
@@ -97,17 +100,21 @@ Verified by measurement (safe to state):
 
 - **KiCad 10.0.8 itself accepts every generated file**: `kicad-cli sym upgrade` /
   `fp upgrade` parse them (reporting "not updated", i.e. already current format) and
-  `sym export svg` / `fp export svg` render them, for the C25804, C8734 and C2040
-  libraries;
+  `sym export svg` / `fp export svg` render them, for all eight fixture libraries;
 - **pins are attached**: every pin's far end lands on the body edge (0.000 mm) for all
-  five fixtures, pins sit on the 1.27 mm grid, none are stacked, and an LQFP-48 splits
-  24 left / 24 right;
+  five package fixtures, pins sit on the 1.27 mm grid, none are stacked, and an LQFP-48
+  splits 24 left / 24 right;
+- **every drawing op in a symbol is drawn**: `PL`, `PG`, `PT` and `A` all reach the
+  output — the six `PT` triangles of C965839 (dual LED) and the four `A` arcs of C163691
+  (inductor) land where the source puts them, and across the 18 recorded parts no
+  drawing record is dropped. Paths are split into contours, `Z` and filled shapes are
+  closed, and curves are flattened rather than reduced to their end points;
 - **the conversion logic follows LCSC3D**, audited rule by rule in
   [`references/lcsc3d-parity.md`](references/lcsc3d-parity.md): pin dot as connection
   point, angle from connection towards the body (KiCad's `Device:D`: left 0, right 180),
   stroke width/style from the record, ellipse tessellation, pin labels clamped to
-  1.27 mm with hidden labels sized 0, and EasyEDA's layer numbering (5/6 paste, 7/8
-  mask, 99 → `Dwgs.User`);
+  1.27 mm with hidden labels sized 0, path/polygon closure, and EasyEDA's layer
+  numbering (5/6 paste, 7/8 mask, 99 → `Dwgs.User`);
 - **symbols are centred on the origin** in both axes — *an improvement over LCSC3D*,
   which keeps EasyEDA's head origin and can leave a part off-centre. The centring shift
   is snapped to 1.27 mm so pins stay on grid; all five fixtures measure (±0.000,
@@ -161,6 +168,7 @@ current.
 | `easyeda.com has no component record for C…` | part number wrong, or the part has no EDA data at all |
 | `easyeda.com returned something other than JSON` | throttled (HTML 403): wait a minute, re-run; the cache makes retries cheap |
 | `no symbol published for this part` | try another C-number for the same MPN |
+| Symbol is missing lines | the fetch warnings name any dropped op (`skipped unsupported symbol op …`); `PL`/`PG`/`PT`/`A` are all converted, so a skip there is a converter gap worth reporting |
 | Footprint pads look offset | check `selftest` still passes; if it does, report the part number — that is data, not conversion |
 | `(model …)` path does not resolve in KiCad | copy the STEP to `<project>/../kicad_lib/Step/` or re-run with `--model-prefix` |
 | Cache seems stale | `python scripts/lcsc_libs.py clear-cache --yes` |

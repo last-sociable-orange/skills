@@ -6,7 +6,7 @@ it would for DigiKey, so the tables, the detail panel and the database code stay
 source-agnostic.
 """
 
-# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 60c89f8.
+# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 4afcfc9.
 # Do not edit: refresh with scripts/refresh_client.py.
 from __future__ import annotations
 

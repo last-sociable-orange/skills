@@ -4,7 +4,7 @@ The shapes here mirror upstream ``kicad_cip.py`` exactly so the CLI and the
 GUI write identical rows into the KiCad ``components`` table.
 """
 
-# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 60c89f8.
+# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 4afcfc9.
 # Do not edit: refresh with scripts/refresh_client.py.
 from __future__ import annotations
 

@@ -35,9 +35,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
-from urllib3.exceptions import InvalidHeader
-from urllib3.util import Retry
-
 from lcsc_client import session as _vendored
 from lcsc_client.errors import (
     NetworkError,
@@ -46,6 +43,8 @@ from lcsc_client.errors import (
     SearchError,
     ServerError,
 )
+from urllib3.exceptions import InvalidHeader
+from urllib3.util import Retry
 
 logger = logging.getLogger(__name__)
 
@@ -253,14 +252,22 @@ class ResilientSession(_vendored.HttpSession):
                     # Release before anybody sleeps: the pool is small and shared.
                     _vendored._close(response)
 
-            if _looks_like_login(body):
+            # HTML is only a throttle *answer* on the JSON endpoints. The item
+            # pages (``item.szlcsc.com/{id}.html`` and any other ``.html`` path)
+            # legitimately respond with HTML, so the heuristics must not fire
+            # there; a walled HTML page surfaces as the parser's own error.
+            html_endpoint = urlsplit(url).path.lower().endswith(".html")
+
+            if not html_endpoint and _looks_like_login(body):
                 raise AuthRequired(
                     f"{urlsplit(url).hostname or 'The storefront'} answered with a sign-in "
-                    "page, so no data came back. This CLI has no browser session: use the "
-                    "other storefront (--lang en_US / --lang zh_CN) or authenticate first.",
+                    "page, so no data came back. szlcsc.com gates its own search and CNY "
+                    "prices behind a signed-in session now; this CLI has none. Use the "
+                    "other storefront (--lang en_US / --lang zh_CN), and report the "
+                    "endpoint if it newly walled.",
                     details="login wall",
                 )
-            if _looks_like_refusal(body):
+            if not html_endpoint and _looks_like_refusal(body):
                 delay = RESOURCE_RETRY_BACKOFF * 2 ** attempt
                 COOLDOWNS.defer(url, delay)
                 if attempt == last:

@@ -7,9 +7,18 @@ repository, project or Python path is needed at runtime.
 | | |
 |---|---|
 | Source project | `KicadLibGui-LCSC` 1.0.0 |
-| Source commit | `60c89f8` (2026-11-21) |
-| Copied on | 2026-11-22 |
+| Source commit | `14b7741` (2026-11-27) |
+| Copied on | 2026-11-27 |
 | Runtime needs | Python 3.10+ and `requests` only |
+
+The copy at `14b7741` is the protocol fix for the 2026-11 storefront changes:
+szlcsc.com's search API started answering anonymous callers with its sign-in
+centre, so the domestic backend now searches the public EasyEDA parts catalog
+(`pro.lceda.cn`), resolves catalog-missing parts through the anonymous
+international detail endpoint (same numeric id), and the international list
+body was updated to the shape `wmsc.lcsc.com` accepts now. The history is in the
+source project's `git log` and `docs/PROTOCOL.md` (verified 2026-11-27,
+50/50 probe checks).
 
 ## What was copied
 
@@ -30,8 +39,9 @@ repository, project or Python path is needed at runtime.
 
 The only edit to the copied sources is the import rewriting
 (`from lcsc_core.x import y` → `from .x import y`, `from kicad_core.models import`
-→ `from .models import`), plus a provenance banner above the code. No logic was
-changed, so the behaviour is the behaviour the project's 198 tests cover.
+→ `from .models import`), plus a provenance banner above the code. No logic is
+changed by the copy itself, so the behaviour is the behaviour the source
+project's offline test suite covers (run there with `pytest tests`).
 
 ## What was deliberately left out
 

@@ -7,7 +7,7 @@ datasheet and images, so a detail request is only needed to fill a gap.
 See ``docs/PROTOCOL.md`` §3.
 """
 
-# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 60c89f8.
+# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 4afcfc9.
 # Do not edit: refresh with scripts/refresh_client.py.
 from __future__ import annotations
 
@@ -97,8 +97,11 @@ class InternationalBackend(Backend):
 
     def _list(self, keyword: str, catalog_id: str, page: int, *, scene: str = "") -> dict[str, Any]:
         body: dict[str, Any] = {
-            "keyword": "",
-            "globalKeyword": keyword,
+            # 2026-11-27: the endpoint answers ``code: 405 Invalid field`` for the
+            # 2026-11-21 shape (``keyword: ""`` + ``globalKeyword``); the query now
+            # travels in ``keyword`` and ``globalKeyword`` must stay empty.
+            "keyword": keyword,
+            "globalKeyword": "",
             "catalogIdList": [int(catalog_id)] if catalog_id.isdigit() else [],
             "brandIdList": [],
             "encapValueList": [],

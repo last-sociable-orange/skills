@@ -40,6 +40,19 @@ segments. A pin therefore splits into seven segments; everything else has one.
 | `R` | `R, x, y, rx, ry, width, height, colour, …` | `(x, y)` is one corner, `width`/`height` the size |
 | `E` | `E, cx, cy, rx, ry, colour, …` | ellipse → KiCad circle (warns when rx ≠ ry) |
 | `T` | `T, …, x, y, …, text, …` | free text |
+| `PL` | `PL, "x y x y …", colour, width, style, fill, id, locked` | polyline, points as a flat list |
+| `PG` | same as `PL` | polygon — closed edge, whatever the fill says |
+| `PT` | `PT, path, colour, width, style, fill, id, locked` | SVG path; `Z` closes it |
+| `A` | `A, path, (spare), colour, width, style, fill, id, locked` | SVG path — note the **extra field** before the stroke block |
+
+`PL`/`PG`/`PT`/`A` share one tail layout — `colour, width, style, fill, id, locked` — so
+only the offset of that tail differs: field 2 for `PL`/`PG`/`PT`, field 3 for `A`. The
+fill is a colour (`#880000`) or the literal `none`.
+
+`PT` and `A` are **drawn geometry, not decoration**: C965839 (dual LED) is ten `PL` lines
+plus six `PT` triangles, and the diode bodies and emission arrows exist only in those
+paths. Dropping them yields a symbol with its lines missing. Arcs appear on inductors
+(C163691 is drawn with four `A` records).
 
 Pin electrical codes seen: `0` (68), `3` (51), `1` (4), `2` (2), empty (2). Mapping
 used: `0`/empty → `unspecified`, `1` → `input`, `2` → `output`, `3` → `bidirectional`,

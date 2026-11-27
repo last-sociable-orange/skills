@@ -14,12 +14,12 @@ command, so a field never changes meaning between them.
 | `description` | string | one-line description | best human summary |
 | `package` | string | package / footprint name | `0603`, `LQFP-48(7x7)` |
 | `category` | string | store category | first segment of the `ID` column |
-| `status` | string | `Active`, `Obsolete`, `Pre-order`, `No stock` | only design in `Active` |
-| `stock` | int | units in stock at lookup time | snapshot, not a promise |
+| `status` | string | `Active`, `Obsolete`, `Pre-order`, `No stock` | only design in `Active`; `""` means the source has no lifecycle signal — run `detail` |
+| `stock` | int or `null` | units in stock at lookup time | `null` (printed `-`) means *not reported by this source*, never zero; `zh_CN` search rows are `null` until `detail` reads the item page |
 | `value` | string | value for schematic use | `10K` for a `10kΩ` resistor, else the MPN |
-| `currency` | string | `¥` or `US$` | taken from the price text |
-| `price_tiers` | array | `[{qty, price}]`, ascending | first entry's `qty` is the MOQ |
-| `price_text` | string | the ladder as stored, `US$1.0968@1/…` | order of magnitude check |
+| `currency` | string | `¥` or `US$`, or `""` when the store has no prices | `""` on `zh_CN` (szlcsc publishes no anonymous prices) |
+| `price_tiers` | array | `[{qty, price}]`, ascending | empty when `currency` is `""`; first entry's `qty` is the MOQ |
+| `price_text` | string | the ladder as stored, `US$1.0968@1/…` | empty when the store has no prices |
 | `datasheet` | string | PDF URL, or `""` | may be absent on obscure parts |
 | `product_url` | string | storefront product page | `lcsc.com/product-detail/…` or `item.szlcsc.com/{id}.html` |
 | `distributor` | string | `LCSC` or `LCSC International` | tells you which site answered |
@@ -43,32 +43,47 @@ command, so a field never changes meaning between them.
 
 | Field | Meaning |
 |---|---|
-| `lang`, `currency` | storefront used and the symbol found in the prices |
+| `lang`, `currency` | storefront used; `currency` is `""` when the store has no prices |
 | `lines[]` | `ref`, `qty`, `request`, `part` (or `null`), `unit_price`, `extended_price`, `warnings[]` |
-| `total` | sum of extended prices for resolved lines |
-| `notes[]` | currency/`snapshot` caveats |
+| `total` | sum of extended prices for resolved lines; `-` when nothing is priced |
+| `notes[]` | snapshot caveat, phrased for a priced or an unpriced storefront |
 
 `part` is `null` when nothing relevant was found — never treat that as a zero-cost
 line.
 
+`unit_price`/`extended_price`/`total` are only meaningful when `currency` is set.
+The human-readable table omits the `Unit`/`Ext.` columns and the total line
+entirely for an unpriced storefront (`zh_CN`), rather than printing dashes.
+
+The `min order N > needed M` warning depends on price tiers, so it appears only
+where prices exist; unpriced lines report stock and status instead.
+
 ## Where the data comes from
 
-Both sites are anonymous public storefronts; no login or key is involved.
+All endpoints are anonymous public services; no login or key is involved.
+szlcsc.com's own search API answers anonymous callers with its sign-in centre
+(verified 2026-11-27), so `zh_CN` search reads the public EasyEDA parts catalog
+instead — the same anonymous source LCSC3D's part browser uses — and only the
+item page carries stock, stop-sale flags and the full Chinese parameter set.
 
 | | `zh_CN` — szlcsc.com | `en_US` — lcsc.com |
 |---|---|---|
-| Search | `POST so.szlcsc.com/query/product` (fixed 24-key body, ≤30 rows) | `POST wmsc.lcsc.com/ftps/wm/search/v3/global` (classify) → `POST /ftps/wm/product/query/list` (category-scoped, ≤100 rows) |
+| Search | `GET pro.lceda.cn/api/szlcsc/eda/product/list?wd=…` (one bounded page, no paging parameters) | `POST wmsc.lcsc.com/ftps/wm/search/v3/global` (classify) → `POST /ftps/wm/product/query/list` (keyword-scoped; `catalogIdList` is currently ignored) |
 | Detail | `GET item.szlcsc.com/{numericId}.html` → `props.pageProps.webData` | `GET wmsc.lcsc.com/ftps/wm/product/detail?productCode=C…` |
-| Datasheet | `pdf_property` group → `atta.szlcsc.com` | `pdfUrl` |
+| Identity for catalog-missing parts | `GET wmsc.lcsc.com/ftps/wm/product/detail?productCode=C…` — its `productId` equals the szlcsc item id | — |
+| Datasheet | `pdf_property` group → `atta.szlcsc.com` (item page); the catalog row carries the stable `/datasheet/{model}/{id}.html` viewer link | `pdfUrl` |
+| Prices | **not offered** — the output omits price fields rather than guessing | USD ladder on every row |
 
 Request budget: `en_US` search = 2 requests/page, detail = 1; `zh_CN` search =
-1 request/page, detail = 2 (search row + item page). The client paces itself and
-retries a 429/5xx once.
+1 request (single page), detail = 2 (catalog row + item page, or the
+international identity + item page for catalog-missing parts). A `zh_CN` BOM
+reads the winner's item page once per keyword line. The client paces itself
+(1 s default) and retries 429/5xx with backoff.
 
 The full verified protocol, including the traps this script works around
-(highlight markup in domestic values, case-sensitive part codes, the 5000 cap,
-the mandatory `catalogIdList`, fuzzy matches), is in the project's
-`KicadLibGui-LCSC/docs/PROTOCOL.md`.
+(the two sign-in-wall encodings, the catalog's single page, the flipped
+international list body, case-sensitive part codes, the 5000 cap, fuzzy
+matches), is in the project's `KicadLibGui-LCSC/docs/PROTOCOL.md`.
 
 ## Self-contained client
 

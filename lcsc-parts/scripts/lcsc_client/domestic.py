@@ -1,11 +1,17 @@
-"""The Chinese storefront: ``szlcsc.com``.
+"""The Chinese storefront: ``szlcsc.com`` — through its public parts catalog.
 
-Search is one POST to ``so.szlcsc.com``; the full parameter set and a fresher
-datasheet come from the server-rendered item page on ``item.szlcsc.com``.
+Since 2026-11 the storefront's search API (``POST so.szlcsc.com/query/product``)
+answers anonymous callers with the JLC sign-in centre instead of JSON, and the
+item pages stopped carrying a CNY price ladder, so this backend searches the
+public EasyEDA parts catalog at ``pro.lceda.cn`` — anonymous, keyword-capable
+and carrying the datasheet viewer URL whose numeric id opens the item page.
+The full parameter set and a fresher datasheet still come from the
+server-rendered item page on ``item.szlcsc.com``; stock and stop-sale flags
+come with it, CNY prices no longer exist without a signed-in session.
 See ``docs/PROTOCOL.md`` §2 for the verified request and response shapes.
 """
 
-# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 60c89f8.
+# Vendored from KiCad LibGen LCSC (KicadLibGui-LCSC 1.0.0) at commit 4afcfc9.
 # Do not edit: refresh with scripts/refresh_client.py.
 from __future__ import annotations
 
@@ -18,54 +24,39 @@ from typing import Any
 from .errors import DetailError, ParseError, SearchError
 from .models import ProductInfo
 
-from .base import Backend, Category, SearchPage, page_count
-from .parsers import apply_domestic_detail, domestic_product
+from .base import Backend, SearchPage
+from .parsers import apply_domestic_detail, eda_catalog_product, eda_categories, eda_row_category
 from .text import part_number, product_id
 
 logger = logging.getLogger(__name__)
 
-SEARCH_URL = "https://so.szlcsc.com/query/product"
+#: The anonymous EasyEDA parts catalog: one GET per keyword, one bounded page.
+CATALOG_URL = "https://pro.lceda.cn/api/szlcsc/eda/product/list"
+CATALOG_ORIGIN = "https://pro.lceda.cn"
+CATALOG_HEADERS = {
+    "Origin": CATALOG_ORIGIN,
+    "Referer": CATALOG_ORIGIN + "/",
+}
+#: The catalog answers one bounded page (96 rows for a broad keyword, verified
+#: 2026-11-27) and silently ignores paging parameters, so paging stops here.
+MAX_ROWS = 100
 ITEM_URL = "https://item.szlcsc.com/{product_id}.html"
-SEARCH_ORIGIN = "https://so.szlcsc.com"
-#: The storefront answers ``code: 200`` with a null ``pageSize`` above 30.
-PAGE_SIZE = 30
+#: Anonymous international detail; its ``productId`` is the same numeric id the
+#: szlcsc item page uses, so it resolves parts the catalog does not list.
+INTL_DETAIL_URL = "https://wmsc.lcsc.com/ftps/wm/product/detail"
+INTL_HOME = "https://www.lcsc.com"
+INTL_DETAIL_HEADERS = {
+    "Origin": INTL_HOME,
+    "Referer": INTL_HOME + "/",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 MAX_KEYWORD = 160
 
-SEARCH_HEADERS = {
-    "Content-Type": "application/json;charset=UTF-8",
-    "Origin": SEARCH_ORIGIN,
-    "Referer": SEARCH_ORIGIN + "/",
-}
-
-
-def _search_body(keyword: str, page: int, size: int, category_id: str) -> dict[str, Any]:
-    """The storefront's fixed 24-key body; empty strings mean "no filter"."""
-    return {
-        "catalogIdFilter": category_id or "",
-        "brandIdFilter": "",
-        "standardFilter": "",
-        "arrangeFilter": "",
-        "labelFilter": "",
-        "authenticationFilter": "",
-        "sortNumber": 0,
-        "satisfyStockType": "",
-        "startPrice": "",
-        "endPrice": "",
-        "demandNumber": "",
-        "spotFilter": 1,
-        "discountFilter": 1,
-        "hasDataFile": False,
-        "brandPlaceFilter": "",
-        "brandOriginFilter": "",
-        "secondKeyword": "",
-        "smtLabelFilter": "",
-        "queryProductTypeCode": "",
-        "lastParamName": "",
-        "keyword": keyword,
-        "currentPage": page,
-        "pageSize": size,
-        "queryParameterValue": "",
-    }
+#: What the caller should know about where these rows come from.
+SEARCH_NOTE = (
+    "Rows come from the public parts catalog; detail adds stock, status and the "
+    "full Chinese parameter set from the item page."
+)
 
 
 class _NextDataParser(HTMLParser):
@@ -108,33 +99,10 @@ def item_webdata(html: bytes) -> dict[str, Any]:
     return webdata
 
 
-def _categories(page: dict[str, Any]) -> list[Category]:
-    """The category facets this result set can be narrowed to."""
-    rows = page.get("catalogGroup")
-    if not isinstance(rows, list):
-        return []
-    found: list[Category] = []
-    seen: set[str] = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        name = str(row.get("label") or "").strip()
-        value = str(row.get("value") or "").strip()
-        if not name or not value or value in seen:
-            continue
-        seen.add(value)
-        count = row.get("count")
-        found.append(Category(id=value, name=name,
-                              count=int(count) if isinstance(count, int) else 0))
-    found.sort(key=lambda item: -item.count)
-    return found
-
-
 class DomesticBackend(Backend):
     language = "zh_CN"
     site = "szlcsc.com"
     currency = "¥"
-    page_size = PAGE_SIZE
 
     # -- search ----------------------------------------------------------
 
@@ -143,49 +111,27 @@ class DomesticBackend(Backend):
         if not keyword and not category_id:
             raise SearchError("Enter a part number or keyword to search for.")
         page = max(1, int(page))
-        logger.debug("szlcsc search keyword=%r page=%s", keyword, page)
-        payload = self.session.post_json(
-            SEARCH_URL, _search_body(keyword, page, PAGE_SIZE, category_id),
-            headers=SEARCH_HEADERS,
-        )
-        if payload.get("code") != 200:
-            message = str(payload.get("msg") or "").strip()
+        logger.debug("szlcsc catalog search keyword=%r page=%s", keyword, page)
+        payload = self.session.get_json(CATALOG_URL, params={"wd": keyword},
+                                        headers=CATALOG_HEADERS)
+        if payload.get("code") != 0 or payload.get("success") is False:
+            message = str(payload.get("msg") or payload.get("message") or "").strip()
             raise SearchError(
-                message or "The LCSC search failed. Retry in a moment.",
+                message or "The LCSC catalog failed. Retry in a moment.",
                 details=f"code={payload.get('code')}",
             )
-        result = payload.get("result")
-        page_data = result.get("searchResult") if isinstance(result, dict) else None
-        if not isinstance(page_data, dict):
-            raise ParseError("LCSC returned search data this program does not understand.")
-        rows = page_data.get("productRecordList")
+        rows = payload.get("result")
         if not isinstance(rows, list):
-            raise ParseError("LCSC returned a result page without a product list.")
-
-        total = _as_int(page_data.get("totalCount"))
-        returned_page = _as_int(page_data.get("currePage"))
-        size = _as_int(page_data.get("pageSize"))
-        declared_pages = _as_int(page_data.get("countPage"))
-        if total is None or total < 0:
-            raise ParseError("LCSC returned an invalid result count.")
-        if returned_page is not None and returned_page != page:
-            raise SearchError(
-                "LCSC returned a different page than requested. Search again.",
-                details=f"asked {page}, got {returned_page}",
-            )
-        if size is not None and size != PAGE_SIZE:
-            raise SearchError(
-                "LCSC changed its page size. Search again.",
-                details=f"pageSize={size}",
-            )
-        if not rows and total > (page - 1) * PAGE_SIZE:
-            # An empty page that claims to have results would silently hide parts.
-            raise SearchError("LCSC returned an empty page. Retry the search.")
+            raise ParseError("LCSC returned catalog data this program does not understand.")
+        rows = rows[:MAX_ROWS]
+        categories = eda_categories(rows)
+        if category_id:
+            rows = [row for row in rows if eda_row_category(row) == category_id]
 
         items: list[ProductInfo] = []
         seen: set[str] = set()
         for row in rows:
-            product = domestic_product(row)
+            product = eda_catalog_product(row)
             if product is None:
                 continue
             key = product.base.distributor_product_number
@@ -193,18 +139,23 @@ class DomesticBackend(Backend):
                 continue
             seen.add(key)
             items.append(product)
-
-        pages = declared_pages if declared_pages and declared_pages > 0 else page_count(
-            total, PAGE_SIZE)
+        total = len(items)
+        if page > 1:
+            # The catalog has no second page; say so instead of repeating rows.
+            return SearchPage(items=[], total=total, page=page, page_size=total,
+                              pages=1, categories=categories, category_id=category_id,
+                              note="The catalog answers one page only; refine the "
+                                   "keyword or pick a category to narrow it.")
         return SearchPage(
             items=items,
             total=total,
             page=page,
-            page_size=PAGE_SIZE,
-            pages=pages,
-            categories=_categories(page_data),
+            page_size=total,
+            pages=1,
+            categories=categories,
             category_id=category_id,
-            exact=bool(part_number(keyword) and len(items) == 1),
+            note=SEARCH_NOTE if items else "",
+            exact=bool(part_number(keyword) and total == 1),
         )
 
     # -- detail ----------------------------------------------------------
@@ -221,7 +172,8 @@ class DomesticBackend(Backend):
         if not identity:
             identity = _identity_from_url(product.base.product_url)
         if not identity:
-            identity = self._identity_from_search(product.base.distributor_product_number)
+            identity = self._identity_from_international(
+                product.base.distributor_product_number)
         if not identity:
             raise DetailError(
                 "LCSC has no product page for this part.",
@@ -237,26 +189,32 @@ class DomesticBackend(Backend):
         logger.debug("szlcsc detail enriched %s", enriched.base.distributor_product_number)
         return enriched
 
-    def _identity_from_search(self, part: str) -> str:
-        """A last resort for a product that arrived without its numeric id."""
+    def _identity_from_international(self, part: str) -> str:
+        """A numeric id for a part the catalog did not list.
+
+        The international detail endpoint is anonymous and answers with the
+        same numeric ``productId`` the szlcsc item page is served under; an
+        empty result means the part is not resolvable anonymously.
+        """
+        part = part_number(part)
         if not part:
             return ""
         try:
-            page = self.search(part, 1)
-        except SearchError:
+            payload = self.session.get_json(INTL_DETAIL_URL,
+                                            params={"productCode": part},
+                                            headers=INTL_DETAIL_HEADERS)
+        except SearchError as exc:
+            logger.debug("international identity lookup failed for %s: %s", part, exc)
             return ""
-        for item in page.items:
-            if item.base.distributor_product_number == part:
-                return product_id(item.source_product_id)
-        return ""
+        if payload.get("code") != 200:
+            return ""
+        row = payload.get("result")
+        row = row if isinstance(row, dict) else {}
+        if part_number(row.get("productCode")) != part:
+            return ""
+        return product_id(row.get("productId"))
 
 
 def _identity_from_url(url: str) -> str:
     match = re.fullmatch(r"https://item\.szlcsc\.com/([0-9]{1,18})\.html", url or "")
     return match.group(1) if match else ""
-
-
-def _as_int(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value

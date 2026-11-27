@@ -8,13 +8,14 @@ conversion (units, origin, axes), which is the failure mode that matters.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
 from easyeda import footprint as easyfp
 from easyeda.document import document, parse_records
 from easyeda.model3d import parse_model
-from easyeda.symbol import parse_symbol, to_mm
+from easyeda.symbol import parse_symbol, path_contours, to_mm
 from kicad.footprint_writer import write_footprint
 from kicad.symbol_writer import write_symbol_library
 from kicad.validate import ValidationError, check_balanced, check_symbol_library, count_pads
@@ -58,6 +59,61 @@ class TestDocument:
 
     def test_empty_document_yields_none(self):
         assert parse_symbol({"dataStr": json.dumps({"shape": []})}) is None
+
+
+# -- path parsing ---------------------------------------------------------
+
+
+class TestPaths:
+    """`PT`/`A` records carry SVG paths; dropping them loses a symbol's lines."""
+
+    def test_z_closes_the_contour(self):
+        (contour,) = path_contours("M 0 0 L 10 0 L 10 10 Z")
+        assert len(contour) == 4
+        assert contour[0] == contour[-1] == (0.0, 0.0)
+
+    def test_each_move_starts_a_new_contour(self):
+        contours = path_contours("M 0 0 L 1 0 M 5 5 L 6 5")
+        assert len(contours) == 2
+        assert contours[0] == ((0.0, 0.0), (1.0, 0.0))
+        assert contours[1] == ((5.0, 5.0), (6.0, 5.0))
+
+    def test_relative_and_shorthand_commands(self):
+        (contour,) = path_contours("M 10 10 h 5 v -5")
+        assert contour[-1] == (15.0, 5.0)
+
+    def test_degenerate_path_keeps_nothing(self):
+        assert path_contours("") == []
+        assert path_contours("M 1 2") == []
+
+    def test_curve_is_flattened_not_truncated(self):
+        (contour,) = path_contours("M 0 0 C 0 10 10 10 10 0")
+        assert len(contour) > 8, "a curve must become points, not just its end"
+        assert contour[0] == (0.0, 0.0)
+        assert contour[-1] == (10.0, 0.0)
+        assert max(point[1] for point in contour) <= 10.0 + 1e-9
+
+    def test_arc_points_lie_on_one_circle(self):
+        (contour,) = path_contours("M 0 0 A 10 10 0 0 1 10 10")
+        first, middle, last = contour[0], contour[len(contour) // 2], contour[-1]
+        centre, radius = _circumcircle(first, middle, last)
+        assert radius == pytest.approx(10.0, abs=0.05)
+        for point in contour:
+            assert math.dist(point, centre) == pytest.approx(radius, abs=0.05)
+        assert contour[-1] == (10.0, 10.0)
+
+
+def _circumcircle(a, b, c):
+    ax, ay = a
+    bx, by = b
+    cx, cy = c
+    d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    ux = ((ax * ax + ay * ay) * (by - cy) + (bx * bx + by * by) * (cy - ay)
+          + (cx * cx + cy * cy) * (ay - by)) / d
+    uy = ((ax * ax + ay * ay) * (cx - bx) + (bx * bx + by * by) * (ax - cx)
+          + (cx * cx + cy * cy) * (bx - ax)) / d
+    centre = (ux, uy)
+    return centre, math.dist(centre, a)
 
 
 # -- symbol geometry ------------------------------------------------------
@@ -143,6 +199,71 @@ class TestSymbol:
         assert len(symbol.pins) == 48
         numbers = {pin.number for pin in symbol.pins}
         assert numbers == {str(index) for index in range(1, 49)}
+
+    def test_path_shapes_are_drawn_not_skipped(self):
+        """C965839 is a dual LED: 10 `PL` lines plus 6 `PT` triangles.
+
+        Regression guard: `PT` used to be skipped with a warning, so the diode bodies
+        and every emission arrow disappeared from the symbol.
+        """
+        symbol = parse_symbol(fixture("C965839"))
+        assert symbol is not None
+        assert not [w for w in symbol.warnings if "PT" in w or "skipped" in w], symbol.warnings
+        assert len(symbol.polylines) == 16
+
+    def test_path_triangles_are_closed(self):
+        """EasyEDA closes the path with `Z`; KiCad needs the repeated point to draw it."""
+        symbol = parse_symbol(fixture("C965839"))
+        closed = [poly for poly in symbol.polylines
+                  if len(poly.points) == 4 and poly.points[0] == poly.points[-1]]
+        assert len(closed) == 6, [len(poly.points) for poly in symbol.polylines]
+
+        # The two diode bodies are 2.54 mm deep and 3.556 mm tall.
+        sizes = sorted((round(max(p[0] for p in poly.points) - min(p[0] for p in poly.points), 3),
+                        round(max(p[1] for p in poly.points) - min(p[1] for p in poly.points), 3))
+                       for poly in closed)
+        bodies = [size for size in sizes if size == (10.0, 14.0)]
+        assert len(bodies) == 2, sizes
+
+    def test_filled_path_is_closed_too(self):
+        """C965840's RGB triangles carry a fill colour, so the last edge must be drawn."""
+        symbol = parse_symbol(fixture("C965840"))
+        assert symbol is not None
+        filled = [poly for poly in symbol.polylines if poly.fill != "none"]
+        assert filled, "the RGB variant has filled triangles"
+        for poly in filled:
+            assert poly.points[0] == poly.points[-1], poly.points
+
+    def test_polygon_gains_its_closing_edge(self):
+        """A `PG` polygon is closed even without a fill colour."""
+        shape = "PG~0 0 10 0 10 10~#880000~1~0~none~gge1~0"
+        symbol = parse_symbol({"dataStr": json.dumps({
+            "head": {"x": 0, "y": 0},
+            "shape": ["P~show~0~1~0~0~180~g1~0^^0~0^^M 0 0 h 10~#880000"
+                      "^^0~0~0~0~1~start~~~#000^^1~0~0~0~1~end~~~#000^^0~0~0^^0~M 0 0 L 1 1",
+                      shape]})})
+        assert symbol is not None
+        (poly,) = [item for item in symbol.polylines if item.fill == "none"]
+        assert poly.points[0] == poly.points[-1]
+        assert len(poly.points) == 4
+
+    def test_arc_is_flattened_into_a_curve(self):
+        """C163691 is an inductor drawn with four `A` elliptical arcs."""
+        symbol = parse_symbol(fixture("C163691"))
+        assert symbol is not None
+        assert not [w for w in symbol.warnings if "skipped" in w], symbol.warnings
+        assert len(symbol.polylines) == 4
+
+        for poly in symbol.polylines:
+            assert len(poly.points) > 5, "an arc must become many points"
+            xs = [point[0] for point in poly.points]
+            ys = [point[1] for point in poly.points]
+            # Chord 7.965 canvas units, bulging ~4.25 above it.
+            assert (max(xs) - min(xs)) == pytest.approx(7.965, abs=0.01)
+            assert (max(ys) - min(ys)) == pytest.approx(4.25, abs=0.02)
+            # The coil humps rise above the pin line at y = 300.
+            assert max(ys) < 300.0, "humps must be above the pins"
+            assert min(ys) == pytest.approx(295.69, abs=0.02)
 
 
 # -- footprint geometry ---------------------------------------------------
