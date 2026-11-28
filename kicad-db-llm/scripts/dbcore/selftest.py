@@ -580,6 +580,105 @@ def check_payload_shapes() -> None:
     assert list(_iter_payloads({"nothing": 1})) == []
 
 
+def check_config_paths(libs: Path) -> None:
+    """``libs_root`` is project-relative: resolved against the project, refused if absolute.
+
+    A config file that carries an absolute path is a portability bug *and* a silent
+    wrong-tree bug: it keeps resolving after the project moves, to whatever stale copy of
+    the library sits at that path, so rows land in a tree KiCad never reads.
+    """
+    from .config import Config, ConfigProblem, _is_absolute_path, _reject_absolute_libs_root
+
+    anchor = libs.parent
+
+    # a relative value hangs off the project root, not the working directory
+    relative = Config(data={"libs_root": libs.name}, project_root=anchor)
+    assert relative.libs_root == anchor / libs.name, relative.libs_root
+    assert relative.database == anchor / libs.name / "components.db", relative.database
+
+    # an absolute value passes through untouched (the CLI flag and programmatic use)
+    absolute = Config(data={"libs_root": str(libs)}, project_root=anchor)
+    assert absolute.libs_root == libs, absolute.libs_root
+
+    # a file-sourced absolute value is refused, on every spelling of "absolute"
+    for spelling in (str(libs), str(libs).replace("\\", "/"), "/posix/style", "\\\\server\\share"):
+        assert _is_absolute_path(spelling), f"{spelling!r} must read as absolute"
+        try:
+            _reject_absolute_libs_root(Path("kicad_db.json"), {"libs_root": spelling})
+        except ConfigProblem as error:
+            assert "project-relative" in str(error), str(error)
+        else:  # pragma: no cover - the assertion above is the check
+            raise AssertionError(f"{spelling!r} was accepted as libs_root")
+
+    # a project-relative value is accepted, and an absent key is not an error
+    _reject_absolute_libs_root(Path("kicad_db.json"), {"libs_root": libs.name})
+    _reject_absolute_libs_root(Path("kicad_db.json"), {})
+
+
+def check_cli(libs: Path, root: Path) -> None:
+    """The ``add`` CLI path: a committed write must not end in a traceback.
+
+    Regression this check exists for: ``add`` inserted its row and *then* crashed
+    with ``AttributeError: 'Namespace' object has no attribute 'report'``, because
+    only ``apply`` defined ``--report`` while ``_finish_write`` read it for both.
+    """
+    import contextlib
+    import io
+    import json
+
+    import kicad_db
+
+    db = root / "cli.db"
+    payload = [
+        {
+            "lcsc": "C2906982",
+            "mpn": "FRC0603F1002TS",
+            "manufacturer": "FOJAN",
+            "description": "RES 10K OHM 1% 0603",
+            "package": "0603",
+            "category": "Resistors",
+            "status": "Active",
+            "stock": 1000,
+            "value": "10k",
+            "currency": "US$",
+            "price_tiers": [{"qty": 100, "price": 0.001}],
+            "datasheet": "https://example.invalid/ds.pdf",
+            "product_url": "https://example.invalid/p",
+            "distributor": "LCSC",
+            "parameters": [{"name": "Resistance", "value": "10k"}],
+        }
+    ]
+    parts_file = root / "cli_parts.json"
+    parts_file.write_text(json.dumps(payload), encoding="utf-8")
+    common = ["--libs-root", str(libs), "--db", str(db), "--lang", "en_US",
+              "--offline", "--detail-json", str(parts_file)]
+
+    def run(argv: list[str]) -> tuple[int, str]:
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(io.StringIO()):
+            code = kicad_db.main(argv[:1] + common + argv[1:])
+        return code, buffer.getvalue()
+
+    code, output = run(["add", "C2906982", "--dry-run"])
+    assert code == 0, f"add --dry-run exited {code}: {output}"
+    assert "dry run" in output, output
+
+    code, output = run(["add", "C2906982"])
+    assert code == 0, f"add exited {code} after inserting: {output}"
+    assert "inserted 1" in output, output
+
+    # a second add of the same MPN must skip, and still exit cleanly
+    code, output = run(["add", "C2906982"])
+    assert code == 0, f"repeated add exited {code}: {output}"
+    assert "skipped 1" in output, output
+
+    # the flag that only apply had is now accepted by add as well
+    report_file = root / "add-report.md"
+    code, output = run(["add", "C2906982", "--report", str(report_file)])
+    assert code == 0, f"add --report exited {code}: {output}"
+    assert report_file.is_file() and report_file.stat().st_size > 0, "no report written"
+
+
 # -- run -------------------------------------------------------------------
 
 
@@ -631,7 +730,9 @@ def run(workdir: str | Path | None = None) -> int:
         checks.append(("stage", lambda: check_stage(config, root)))
         checks.append(("verify", lambda: check_verify(config, root)))
         checks.append(("commit", lambda: check_commit(config, root)))
+        checks.append(("cli", lambda: check_cli(libs, root)))
         checks.append(("payload shapes", check_payload_shapes))
+        checks.append(("config paths", lambda: check_config_paths(libs)))
 
         for name, check in checks:
             try:

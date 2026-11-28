@@ -26,8 +26,8 @@ Every path, nickname and suffix is configurable in `kicad_db.json`:
 
 ```json
 {
-  "libs_root": "C:/path/to/kicad_lib",
-  "database": "C:/path/to/kicad_lib/components.db",
+  "libs_root": "kicad_lib",
+  "database": "",
   "symbols": {
     "standard": { "nickname": "Standard", "file": "Symbol/Standard/Standard.kicad_sym" },
     "parts":    { "nickname": "Symbol",   "folder": "Symbol/Symbol", "suffix": ".kicad_sym" }
@@ -43,6 +43,12 @@ Every path, nickname and suffix is configurable in `kicad_db.json`:
   "language": "en_US"
 }
 ```
+
+`libs_root` is **project-relative**, resolved against the project root (the folder holding
+`kicad_lib`), never against the working directory; an absolute value in the file is refused
+at load time. The same rule applies to `database` when it is set — leave both empty and the
+skill walks up from its own folder to find the tree. See the `libs_root` section of
+`SKILL.md` for the reasoning.
 
 ## Nickname conventions
 

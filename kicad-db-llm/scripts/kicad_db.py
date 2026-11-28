@@ -82,6 +82,7 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--keywords", default="", help="Keywords column")
     add.add_argument("--bundle", default="", help="lcsc-libs output folder for this part")
     _write_arguments(add)
+    _report_arguments(add)
 
     stage_cmd = sub.add_parser("stage", help="copy an lcsc-libs bundle into the library tree")
     _common(stage_cmd)
@@ -109,6 +110,10 @@ def build_parser() -> argparse.ArgumentParser:
 def _bom_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("bom", help="BOM file (.csv or .json)")
     parser.add_argument("--bundle", default="", help="lcsc-libs output folder holding the parts")
+    _report_arguments(parser)
+
+
+def _report_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--report", default="", help="also write a Markdown report here")
     parser.add_argument("--show-evidence", action="store_true",
                         help="print every evidence line, not just problems")
@@ -191,9 +196,13 @@ def _finish_write(args, config, outcomes, *, title: str) -> int:
             print(f"  {label}: changed {', '.join(columns)}")
         for error in summary.errors:
             print(f"  ! {error}")
-    if args.report:
-        _write_report_file(args.report, report.plan_markdown(outcomes, config=config,
-                                                             summary=summary, title=title))
+    # ``add`` and ``apply`` both reach this point, and only one of them used to
+    # define --report; read it defensively so a missing flag can never turn a
+    # committed write into an AttributeError after the fact.
+    report_path = getattr(args, "report", "")
+    if report_path:
+        _write_report_file(report_path, report.plan_markdown(outcomes, config=config,
+                                                            summary=summary, title=title))
     return 1 if summary.failed else 0
 
 
@@ -358,6 +367,22 @@ def _auto_stage(args, config, lookup: Lookup, bundles: dict) -> bool:
     return all(result.ok for result in results)
 
 
+def _auto_stage_one(args, config, part, bundles: dict) -> bool:
+    """``add --auto-stage``: stage this one part's bundle before the row is decided."""
+    bundle = bundles.get((part.lcsc or "").strip().upper()) or bundles.get(part.mpn.strip().upper())
+    if bundle is None:
+        print(f"warning: --auto-stage: {args.bundle} has no bundle for {part.mpn}", file=sys.stderr)
+        return True
+    line = BomLine(lcsc=part.lcsc, mpn=part.mpn)
+    mapping = decide(part, line, LibrarySet(config), mode=args.mode,
+                     bundle_symbol=bundle.symbol, bundle_footprint=bundle.footprint)
+    if mapping.uses_standard_symbol and mapping.uses_standard_footprint:
+        return True  # the standard library already covers this part
+    result = stage(config, mapping.name, bundle, apply=True)
+    print(report.stages_text([result]))
+    return result.ok
+
+
 def command_add(args) -> int:
     config = _config(args)
     libs = LibrarySet(config)
@@ -384,6 +409,10 @@ def command_add(args) -> int:
             bundles = read_bundle(args.bundle)
         except LibraryProblem as exc:
             print(f"warning: {exc}", file=sys.stderr)
+    if getattr(args, "auto_stage", False) and bundles:
+        if not _auto_stage_one(args, config, part, bundles):
+            return 1
+        libs = LibrarySet(config)  # the tree changed; re-read it
     outcomes = runner.plan([line], libs, lookup, mode=args.mode,
                            find_existing=_existing_rows(config), bundles=bundles)
     return _finish_write(args, config, outcomes, title=f"Component database — {part.identity}")

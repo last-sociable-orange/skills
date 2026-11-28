@@ -1,0 +1,5 @@
+{
+  "libs_root": "kicad_lib",
+  "language": "zh_CN",
+  "_comment": "libs_root is project-relative and resolved against the project root (the folder holding kicad_lib), never absolute and never CWD-relative. This project's BOM comes from szlcsc.com (CNY), so the storefront default is zh_CN. Parts missing from the international site (e.g. C97005, WPN201610H2R2MT) are only resolvable this way."
+}

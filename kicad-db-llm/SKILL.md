@@ -1,5 +1,5 @@
 ---
-name: kicad_db_llm
+name: kicad-db-llm
 description: "Fill a KiCad database-library SQLite file (components_db / components.db, the 80-column `components` table) from a BOM of LCSC part numbers, using the symbol, footprint and STEP files already in the kicad_lib tree. Use when a BOM exists and the parts must become placeable KiCad database symbols: 'add these parts to the component database', 'fill components.db from this BOM', 'make KiCad's database library show this part', or after lcsc-libs download + worker file staging. Standard library only — no packages, no KiCad needed. Do NOT use it to search parts (use lcsc-parts), to download library files (use lcsc-libs), or to edit `.kicad_dbl` files."
 allowed-tools: Bash(python:*), Bash(python3:*)
 ---
@@ -28,15 +28,35 @@ puts it: one symbol per file in `Symbol/Symbol/`, one footprint per file in
 ## Setup check (once per session)
 
 ```bash
-python skills/kicad_db_llm/scripts/kicad_db.py check
-python skills/kicad_db_llm/scripts/kicad_db.py selftest      # offline, 9 checks
-python skills/kicad_db_llm/scripts/kicad_db.py catalog        # standard library + mapping table
+python skills/kicad-db-llm/scripts/kicad_db.py check
+python skills/kicad-db-llm/scripts/kicad_db.py selftest      # offline, 11 checks
+python skills/kicad-db-llm/scripts/kicad_db.py catalog        # standard library + mapping table
 ```
 
 `check` prints the library root, the database, the two sibling CLIs and the counts
 of standard symbols/footprints and downloaded files. `selftest` builds a miniature
 library in a scratch folder and asserts the reader, the writer, the mapping gates,
-staging and verification — no network, no user data.
+staging, verification and the `add` CLI path (dry run, insert, skip, `--report`) —
+no network, no user data.
+
+## `libs_root` is always project-relative
+
+`kicad_db.json`, next to this `SKILL.md`, is the only config the CLI reads by default. Its
+one path setting is a **relative** path:
+
+```json
+{ "libs_root": "kicad_lib", "language": "zh_CN" }
+```
+
+| Rule | Why |
+|---|---|
+| A relative `libs_root` (and `database`) resolves against the **project root** — the nearest ancestor of this skill folder that owns a `kicad_lib` folder — never against the current working directory. | `check` gives the same answer whether it is run from the project, from `C:\Windows`, or by a sub-agent with a different CWD. |
+| An **absolute** `libs_root` in `kicad_db.json` or in a `--config` file is **refused at load time** (`ConfigProblem`, exit 2). Leave the key out to auto-detect. | It breaks as soon as the project moves or is cloned on another machine. The failure seen in practice is worse than a crash: the stale path still existed, so `apply` wrote rows into a *mirror* copy of the library while KiCad read the project's, and every schematic build still answered "not in the component database". |
+| `--libs-root <path>` on the command line **may** be absolute. | A one-off, explicit act by a human or agent, not a portability promise committed to the repo. |
+
+`selftest`'s `config paths` check enforces this: relative resolves off the project root,
+absolute passes through when given programmatically or by flag, and every spelling of
+absolute (`C:/…`, `C:\…`, `/posix`, `\\server\share`) is refused from a file.
 
 ## Workflow
 
@@ -50,21 +70,21 @@ staging and verification — no network, no user data.
 3. **Worker agent organises the files** into `kicad_lib/` (its naming:
    `<ProductType>_<FullProductNumber>`). Verify it wrote what the row will point at:
    ```bash
-   python skills/kicad_db_llm/scripts/kicad_db.py verify
+   python skills/kicad-db-llm/scripts/kicad_db.py verify
    ```
 4. **Plan — no writes** (this is where mismatches show up):
    ```bash
-   python skills/kicad_db_llm/scripts/kicad_db.py plan bom.csv --bundle <project>/WIP --show-evidence
+   python skills/kicad-db-llm/scripts/kicad_db.py plan bom.csv --bundle <project>/WIP --show-evidence
    ```
 5. **Stage** anything the plan reports as blocked because the files are still in the
    bundle (dry run first; existing files are never replaced):
    ```bash
-   python skills/kicad_db_llm/scripts/kicad_db.py stage C8734 --bundle <project>/WIP --dry-run
-   python skills/kicad_db_llm/scripts/kicad_db.py stage C8734 --bundle <project>/WIP
+   python skills/kicad-db-llm/scripts/kicad_db.py stage C8734 --bundle <project>/WIP --dry-run
+   python skills/kicad-db-llm/scripts/kicad_db.py stage C8734 --bundle <project>/WIP
    ```
 6. **Apply** the BOM:
    ```bash
-   python skills/kicad_db_llm/scripts/kicad_db.py apply bom.csv --report WIP/db-report.md
+   python skills/kicad-db-llm/scripts/kicad_db.py apply bom.csv --report WIP/db-report.md
    ```
 7. **Verify** the database against the tree, then register nothing: the
    `.kicad_dbl` is read-only for this skill.
@@ -76,8 +96,8 @@ staging and verification — no network, no user data.
 | `check` | no | configuration, library tree, database, sibling CLIs |
 | `catalog` | no | every standard symbol/footprint, and the class → candidate table |
 | `plan <bom>` | no | decide every line; `--show-evidence` prints the reasoning |
-| `apply <bom>` | **yes** | decide and write; `--dry-run` to preview |
-| `add <part>` | **yes** | one part from the command line; `--dry-run` to preview |
+| `apply <bom>` | **yes** | decide and write; `--dry-run` to preview, `--report FILE` to file the table |
+| `add <part>` | **yes** | one part from the command line; `--dry-run` to preview, `--bundle DIR --auto-stage` to stage its files first, `--report FILE` to file the table |
 | `stage <part> --bundle DIR` | **yes** | copy/rename bundle files into the tree; `--dry-run` |
 | `verify` | no | check every row's symbol/footprint/model against the files |
 | `show <mpn\|C…>` | no | print one row |
@@ -85,7 +105,8 @@ staging and verification — no network, no user data.
 
 Common options: `--libs-root`, `--db`, `--config`, `--json`, `--lang en_US|zh_CN`,
 `--detail-json FILE` (repeatable), `--offline`, `--mode auto|all|off`,
-`--on-exist skip|update|fail`, `--auto-stage`.
+`--on-exist skip|update|fail`, `--auto-stage` (`add` and `apply` both accept every
+write/report flag).
 
 ## Reading the report
 
@@ -150,7 +171,7 @@ Full column table: [`references/components-db.md`](references/components-db.md).
 ## Verify
 
 ```bash
-python skills/kicad_db_llm/scripts/kicad_db.py verify
+python skills/kicad-db-llm/scripts/kicad_db.py verify
 ```
 
 Reports rows whose symbol or footprint does not resolve, whose symbol file declares
@@ -180,7 +201,8 @@ workspace it found 20 pre-existing broken references (renamed symbols, MPNs with
 
 | Symptom | Fix |
 |---|---|
-| `no kicad_lib folder found` | `--libs-root <path>` or `"libs_root"` in `kicad_db.json` |
+| `no kicad_lib folder found` | leave `libs_root` out (auto-detected), set it to the relative folder (`"kicad_lib"`), or pass `--libs-root <path>` |
+| `'libs_root' must be a project-relative path` | the config file holds an absolute path — replace it with `"kicad_lib"`; absolute belongs on the command line only |
 | `the lcsc-parts skill is not at …` | `--detail-json parts.json`, or set `lcsc_parts` in the config |
 | `BLOCKED … does not exist` | the files are still in the bundle: `stage <part> --bundle DIR`, then re-apply |
 | `declares symbol 'X', not 'Y'` | the file and the symbol inside disagree; staging renames both, a hand-edited file needs its `(symbol "…")` fixed |
