@@ -30,7 +30,7 @@ for footprints, read from the installed KiCad 10.0.8 libraries.
 
 ```bash
 python scripts/lcsc_libs.py check       # interpreter, cache dir, fixtures
-python scripts/lcsc_libs.py selftest    # offline: 24 geometry/writer checks, no network
+python scripts/lcsc_libs.py selftest    # offline: 32 geometry/writer checks, no network
 ```
 
 `selftest` is the fast sanity gate: it asserts R0603 pad geometry (0.8065 × 0.8640 mm
@@ -89,6 +89,11 @@ A fetch can succeed partially. These warnings have specific meanings:
 | `skipped unsupported footprint op '…'` | An op outside the mapped set was dropped — report it rather than pretending the footprint is complete |
 | `an ellipse was approximated by a circle` | Kirsch/oval drawing detail lost |
 | `the footprint has no silkscreen drawing` | Source has no silk; not an error |
+| `pad … has an implausible … margin …, dropped` | The record carried a margin beyond ±2 mm — garbage like C25804's −100 mm "paste margin", not a real expansion |
+| `pad … slot … is shorter than its … drill, emitted round` | The slot record contradicts itself; the hole stays manufacturable |
+| `pad … copper does not contain its centre, anchored at the nearest interior point` | A custom (polygon) pad whose vendor centre sits outside its own copper |
+| `pad … copper rotation does not align with its slot` | Copper and hole disagree in the record; the slot wins (LCSC3D's rule) |
+| `… polygon contour is invalid, emitted as recorded` | Self-intersecting or degenerate contour; check the part visually |
 
 **Do not silently paper over a warning.** If a user needs a symbol and the part has
 none, say so and offer the alternatives (another C-number for the same MPN often has
@@ -121,6 +126,27 @@ Verified by measurement (safe to state):
   ±0.000) mm;
 - unit factor 0.254 mm per canvas unit, confirmed against KiCad's own R0603 pads;
 - pad sizes/positions/rotation and 0.5 mm LQFP-48 pitch;
+- **footprints keep EasyEDA's Y-down orientation** — `to_mm` only removes the origin,
+  never negates Y (KiCad footprints are Y-down like EasyEDA; negating Y mirrors the
+  package and swaps pin numbers onto the wrong pads, e.g. C2827693);
+- **footprint drawing ops are converted**: `RECT` → outline/`fp_poly`, `ARC` → outline
+  (pin-1 marker), `CIRCLE` → `fp_circle` (canvas units), `TEXT` → `fp_text user`, and a
+  plated hole's radius is doubled into KiCad's `(drill …)` diameter;
+- **pads follow LCSC3D** (`eda_geometry` ported rule for rule): a slotted hole becomes
+  `(drill oval …)` at the slot angle, paste/solder-mask margins (fields 17/18) are
+  written when sane, a `POLYGON` contour that is really a rectangle or capsule becomes
+  that native pad (an octagon becomes custom copper — KiCad 10 rejects the native
+  octagon token), and truly custom copper keeps its outline with an anchor circle
+  wholly inside it; `HOLE` records become unplated mounting pads, `VIA` records
+  unnumbered plated pads, and a multilayer (layer 11) plated pad is a normal
+  through-hole, not a warning;
+- **the 3D model is placed from its record**: `c_origin` — rewritten from the model's
+  own SVG outline when the two disagree, exactly LCSC3D's rule — plus `c_rotation`
+  and `z` reach the `(offset …)`/`(rotate …)` block. KiCad's 3D frame is Y-up while
+  the footprint grows Y down, so the offset flips Y and every angle is written
+  negated; both conventions were measured against `kicad-cli pcb export step`
+  (probe boards in `.tmp/3dframe/`) and match LCSC3D's exporter. C25804's model,
+  authored lying along Y, lands rotated `(0 0 -90)` on its X-oriented pads;
 - STEP files really are `ISO-10303-21`, PDFs really are `%PDF`;
 - footprints use `(fill yes|no)` only — the form KiCad's own 50k-footprint library uses.
 
@@ -129,12 +155,15 @@ Assumed (worth a visual check in KiCad, and say so if asked):
 - EasyEDA layer ids **99/100/101** are mapped to `F.Fab` — they carry manufacturing and
   assembly drawing, and this keeps them off the silkscreen. KiCad loads and plots them
   happily; whether the *content* belongs on Fab is a judgement call;
-- **CIRCLE** radius/width are treated as millimetres already (a 0.1181 value beside a
-  0.6-unit track width cannot both be canvas units);
-- the 3D model uses `(offset 0 0 0)`; EasyEDA STEPs are usually origin-aligned, but if
-  a model sits visibly wrong, that is the first thing to correct;
-- EasyEDA pin electrical code **1** is mapped to `passive` (it appears on 2-pin
-  passives such as C25804; mapping it to `input` would make every resistor trip ERC).
+- **CIRCLE** radius/width are canvas units like every other measure (× 0.254 mm), and
+  layer-101 marks are filled when the stroke is at least the diameter;
+- the 3D model's own raw origin is assumed aligned. LCSC3D corrects it by scanning the
+  model's companion OBJ (a second download this skill does not make); a model whose
+  raw STEP origin is misaligned still sits wrong, and that is the first thing to
+  check visually. Slotted pads whose copper rotates against their hole are emitted at
+  the slot angle with a warning, where LCSC3D folds the difference into the outline;
+- EasyEDA pin electrical code **1** is mapped to `input` (matching LCSC3D); code `4`
+  maps to `power_in` (the token KiCad accepts).
 
 Multi-unit symbols: LCSC's EasyEDA data is **flat**. Zero `subparts` in 18 sampled
 multi-section parts (LM324, TL074, LM358, 74HC00, MMDT3904, LM339), so a quad op-amp
@@ -171,6 +200,7 @@ current.
 | Symbol is missing lines | the fetch warnings name any dropped op (`skipped unsupported symbol op …`); `PL`/`PG`/`PT`/`A` are all converted, so a skip there is a converter gap worth reporting |
 | Footprint pads look offset | check `selftest` still passes; if it does, report the part number — that is data, not conversion |
 | `(model …)` path does not resolve in KiCad | copy the STEP to `<project>/../kicad_lib/Step/` or re-run with `--model-prefix` |
+| 3D model sits wrong in the viewer | its raw STEP origin is misaligned (see *Assumed*); correct the `(offset …)` values by hand and report the part |
 | Cache seems stale | `python scripts/lcsc_libs.py clear-cache --yes` |
 
 ## Do / Don't

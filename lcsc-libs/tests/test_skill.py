@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,31 @@ def fixture(part: str) -> dict:
 
 def identity(part: str):
     return identity_of(part, fixture(part))
+
+
+class _SynthIdent:
+    """Duck-typed identity so synthetic packages can go through the writer."""
+
+    footprint_name = "SYNTH"
+    description = ""
+    mpn = "SYNTH"
+    package = "SYNTH"
+    part = "C0"
+
+
+def _package(shapes):
+    """A minimal packageDetail document carrying the given shape records."""
+    return {"packageDetail": {"title": "SYNTH",
+                              "dataStr": json.dumps({"head": {"c_para": {}}, "shape": shapes})}}
+
+
+def _pad_record(**fields):
+    """A 20-field PAD record; keyword arguments override by index (``f13=…``)."""
+    base = ["PAD", "RECT", "0", "0", "10", "10", "1", "", "1", "0", "", "0",
+            "g", "0", "", "Y", "0", "0", "0", ""]
+    for key, value in fields.items():
+        base[int(key[1:])] = str(value)
+    return "~".join(base)
 
 
 # -- document format -------------------------------------------------------
@@ -336,6 +362,182 @@ class TestFootprint:
         footprint = easyfp.parse_footprint(fixture("C8734"))
         assert footprint is not None
         assert {pad.layer for pad in footprint.pads} == {"F.Cu"}
+
+    def test_footprint_keeps_easyeda_y_orientation(self):
+        """KiCad footprints are Y-down like EasyEDA; negating Y mirrors the package.
+
+        LM324's pads 1–7 are drawn on the larger-Y (bottom) row and 8–14 on the
+        smaller-Y (top) row. A Y-negation swaps them, putting pin 1 on the wrong
+        physical pad (the C2827693 symptom).
+        """
+        footprint = easyfp.parse_footprint(fixture("C351427"))
+        assert footprint is not None
+        by_number = {pad.number: footprint.to_mm(pad.x, pad.y) for pad in footprint.pads}
+        _x1, y1 = by_number["1"]
+        _x8, y8 = by_number["8"]
+        assert y1 > y8, (y1, y8)
+
+    def test_rect_body_outline_is_converted(self):
+        """LM324's SOIC-14 body is a `RECT`; dropping it loses the silkscreen."""
+        footprint = easyfp.parse_footprint(fixture("C351427"))
+        assert footprint is not None
+        assert footprint.rects, "LM324 should keep its body rectangle"
+        rect = footprint.rects[0]
+        assert rect.layer == "F.SilkS"
+        assert not rect.filled
+        assert rect.width * easyfp.UNIT_MM == pytest.approx(8.76, abs=0.05)
+        assert rect.height * easyfp.UNIT_MM == pytest.approx(2.79, abs=0.05)
+
+    def test_arc_pin1_marker_is_converted(self):
+        """LQFP-48's pin-1 marker is an `ARC`; it must reach the silk as fp_line."""
+        footprint = easyfp.parse_footprint(fixture("C8734"))
+        assert footprint is not None
+        silk = [t for t in footprint.tracks if t.layer == "F.SilkS"]
+        assert silk, "C8734 should keep its silkscreen pin-1 marker"
+
+    def test_circle_radius_is_canvas_units(self):
+        """`CIRCLE` radius/width are canvas units (× 0.254), not millimetres."""
+        footprint = easyfp.parse_footprint(fixture("C25804"))
+        assert footprint is not None
+        fab = [c for c in footprint.circles if c.layer == "F.Fab"]
+        assert fab
+        assert fab[0].radius_mm == pytest.approx(0.118 * easyfp.UNIT_MM, abs=0.005)
+
+    def test_multilayer_plated_pad_is_a_quiet_through_hole(self):
+        """EasyEDA layer 11 is multilayer: a plated pad there is normal, no warning."""
+        pkg = _package([_pad_record(f6="11", f9="5")])
+        fp = easyfp.parse_footprint(pkg)
+        assert fp.pads[0].kind == "thru_hole"
+        assert not any("layer id" in w for w in fp.warnings)
+        text, _ = write_footprint(pkg, _SynthIdent())
+        assert '(layers "*.Cu" "*.Mask")' in text
+        assert "(drill 2.54)" in text  # radius 5 canvas units doubled into a diameter
+
+    def test_multilayer_smd_pad_still_warns(self):
+        pkg = _package([_pad_record(f6="11", f9="0")])
+        fp = easyfp.parse_footprint(pkg)
+        assert any("layer id 11" in w for w in fp.warnings)
+
+    def test_slotted_hole_writes_oval_drill_at_slot_angle(self):
+        pkg = _package([_pad_record(f9="5", f13="20", f14="0 0 0 10")])
+        text, _ = write_footprint(pkg, _SynthIdent())
+        assert "(drill oval 5.08 2.54)" in text
+        assert re.search(r"\(at [^)]* -90\)", text), "slot angle atan2(-10, 0) is -90"
+
+    def test_slot_shorter_than_drill_degrades_to_round(self):
+        pkg = _package([_pad_record(f9="5", f13="8", f14="0 0 10 0")])
+        text, warns = write_footprint(pkg, _SynthIdent())
+        assert "(drill 2.54)" in text and "oval" not in text
+        assert any("shorter" in w for w in warns)
+
+    def test_pad_margins_are_written_and_implausible_ones_dropped(self):
+        pkg = _package([_pad_record(f17="0.1", f18="0.2")])
+        text, _ = write_footprint(pkg, _SynthIdent())
+        assert "(solder_mask_margin 0.0508)" in text   # f18 * UNIT
+        assert "(solder_paste_margin 0.0254)" in text  # f17 * UNIT
+        pkg = _package([_pad_record(f17="-393.7008")])
+        text, warns = write_footprint(pkg, _SynthIdent())
+        assert "solder_paste_margin" not in text
+        assert any("implausible paste margin" in w for w in warns)
+
+    def test_rectangular_polygon_becomes_native_pad(self):
+        """LCSC3D's rule: a polygon that is really a rectangle becomes one."""
+        pkg = _package([_pad_record(f1="POLYGON", f4="40", f5="20", f2="20", f3="10",
+                                     f10="0 0 40 0 40 20 0 20")])
+        fp = easyfp.parse_footprint(pkg)
+        pad = fp.pads[0]
+        assert pad.shape == "RECT"
+        assert (pad.width, pad.height) == pytest.approx((40, 20))
+        assert (pad.x, pad.y) == pytest.approx((20, 10))
+
+    def test_irregular_polygon_keeps_custom_copper_with_inside_anchor(self):
+        contour = [(0, 0), (40, 0), (40, 10), (10, 10), (10, 20), (0, 20)]  # an L
+        pkg = _package([_pad_record(f1="POLYGON", f4="40", f5="20", f2="20", f3="10",
+                                    f10=" ".join(f"{x} {y}" for x, y in contour))])
+        fp = easyfp.parse_footprint(pkg)
+        assert fp.pads[0].kicad_shape() == "custom"
+        text, _ = write_footprint(pkg, _SynthIdent())
+        assert "(anchor circle)" in text
+        assert text.count("(xy ") == len(contour)  # the whole outline reaches the file
+        at = re.search(r'\(pad "1" smd custom\n\s*\(at ([-\d.]+) ([-\d.]+)', text)
+        anchor = (float(at[1]) / UNIT + 20, float(at[2]) / UNIT + 10)
+        assert anchor != (20, 10), "the L's bounding-box centre is on an edge, not inside"
+        inside = False
+        for (x1, y1), (x2, y2) in zip(contour, contour[1:] + contour[:1]):
+            if (y1 > anchor[1]) != (y2 > anchor[1]) and \
+                    anchor[0] < (x2 - x1) * (anchor[1] - y1) / (y2 - y1) + x1:
+                inside = not inside
+        assert inside
+
+    def test_custom_pad_rotation_reconstructs_the_source_contour(self):
+        """KiCad renders p_abs = pos + Rot(rot)p_local with Rot CCW on screen."""
+        contour = [(0, 0), (40, 0), (40, 10), (10, 10), (10, 20), (0, 20)]
+        pkg = _package([_pad_record(f1="POLYGON", f4="40", f5="20", f11="90",
+                                    f2="20", f3="10",
+                                    f10=" ".join(f"{x} {y}" for x, y in contour))])
+        text, _ = write_footprint(pkg, _SynthIdent())
+        assert re.search(r"\(at [^)]* 90\)", text)
+        pts = [(float(a), float(b)) for a, b in re.findall(r"\(xy ([-\d.]+) ([-\d.]+)\)", text)]
+        assert len(pts) == len(contour)
+        rad = math.radians(90)
+        cos_r, sin_r = math.cos(rad), math.sin(rad)
+        for i in range(1, len(contour)):
+            dx, dy = pts[i][0] - pts[0][0], pts[i][1] - pts[0][1]
+            rotated = (dx * cos_r + dy * sin_r, -dx * sin_r + dy * cos_r)
+            expected = ((contour[i][0] - contour[0][0]) * UNIT,
+                        (contour[i][1] - contour[0][1]) * UNIT)
+            assert rotated == pytest.approx(expected, abs=1e-3)
+
+    def test_octagon_polygon_is_custom_copper_not_native(self):
+        """KiCad 10.0.8 rejects a native octagon pad token (fp upgrade exit 2)."""
+        pkg = _package([_pad_record(f1="POLYGON", f4="40", f5="40", f2="20", f3="10",
+                                     f10="30 0 40 10 40 30 30 40 10 40 0 30 0 10 10 0")])
+        fp = easyfp.parse_footprint(pkg)
+        assert fp.pads[0].shape == "OCTAGON"      # recognised by the LCSC3D rule
+        assert fp.pads[0].kicad_shape() == "custom"
+        text, _ = write_footprint(pkg, _SynthIdent())
+        assert "(anchor circle)" in text and text.count("(xy ") == 8
+
+    def test_hole_record_becomes_unplated_mounting_pad(self):
+        pkg = _package(["HOLE~50~60~3~h1"])
+        fp = easyfp.parse_footprint(pkg)
+        pad = fp.pads[0]
+        assert pad.kind == "np_thru_hole" and pad.number == ""
+        text, _ = write_footprint(pkg, _SynthIdent())
+        assert '(pad "" np_thru_hole circle' in text
+        assert "(drill 1.524)" in text  # radius 3 canvas units doubled
+        assert '(layers "*.Cu" "*.Mask")' in text
+
+    def test_via_record_becomes_unnumbered_plated_pad(self):
+        pkg = _package(["VIA~10~20~8~GND~4~v1"])
+        fp = easyfp.parse_footprint(pkg)
+        pad = fp.pads[0]
+        assert pad.kind == "thru_hole" and pad.number == ""
+        text, _ = write_footprint(pkg, _SynthIdent())
+        assert '(pad "" thru_hole circle' in text
+        assert "(size 2.032 2.032)" in text and "(drill 2.032)" in text
+
+    def test_text_visibility_follows_the_flag(self):
+        visible = "~".join(["TEXT", "", "10", "20", "0.315", "0", "0", "3", "", "",
+                            "HELLO", "", "", "1", ""])
+        absent = "~".join(["TEXT", "", "10", "20", "0.315", "0", "0", "3", "", "",
+                           "WORLD", "", "", "", ""])
+        # a PAD record too: the writer refuses a package with no pads at all
+        text, _ = write_footprint(_package([_pad_record(), visible, absent]), _SynthIdent())
+        assert '"HELLO"' in text
+        assert '"WORLD"' not in text
+
+    def test_model_placement_honours_c_origin_and_rotation(self):
+        """C25804's model is authored lying along Y and rotated 90 in the package.
+
+        KiCad's 3D model frame is Y-up while the footprint grows Y down, so the
+        offset flips Y and the rotation is written negated.
+        """
+        text, _ = write_footprint(fixture("C25804"), identity("C25804"), "R0603.step")
+        assert re.search(r"\(rotate\n\s*\(xyz 0 0 -90\)", text)
+        m = re.search(r"\(offset\n\s*\(xyz ([^)]*)\)", text)
+        x, y, z = (float(v) for v in m.group(1).split())
+        assert abs(x) <= 0.01 and abs(y) <= 0.01 and z == 0
 
 
 # -- 3D model ------------------------------------------------------------

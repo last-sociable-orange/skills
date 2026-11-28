@@ -83,13 +83,16 @@ flag, which pin effects do not support.
 
 | Op | Fields | Meaning |
 |---|---|---|
-| `PAD` | `PAD, shape, x, y, width, height, layer, net, number, hole, points, rotation, id, locked, …, plated` | `shape` ∈ `RECT`/`ELLIPSE`/`POLYGON`; `hole` > 0 means a plated hole |
+| `PAD` | `PAD, shape, x, y, width, height, layer, net, number, hole-radius, points, rotation, id, slot-length, slot-centre-line, plated, ?, paste-margin, solder-mask-margin, local-origin` | `shape` ∈ `RECT`/`ELLIPSE`/`OVAL`/`POLYGON`; `hole` > 0 means a plated hole (a **radius**, doubled into KiCad's diameter); layer `11` is multilayer; a `POLYGON` contour that is really a rectangle or capsule becomes that native pad, an octagon becomes custom copper (KiCad 10 rejects the native token) |
+| `HOLE` | `HOLE, x, y, radius, id` | unplated mounting hole → `(pad "" np_thru_hole …)` |
+| `VIA` | `VIA, x, y, diameter, net, hole-radius, id` | unnumbered plated pad; the net stays on the board |
 | `TRACK` | `TRACK, width, layer, net, points, id, locked` | polyline; one `fp_line` per segment |
-| `CIRCLE` | `CIRCLE, cx, cy, radius, width, layer, id, locked, …` | `fp_circle` |
+| `CIRCLE` | `CIRCLE, cx, cy, radius, width, layer, id, locked, …` | `fp_circle`; radius/width are canvas units (× 0.254), layer 101 marks fill when the stroke is ≥ the diameter |
 | `SOLIDREGION` | `SOLIDREGION, layer, net, points, fill, id, …` | `fp_poly` with `(fill yes)` |
-| `ARC` | `ARC, width, layer, net, "M … A …", …` | **not converted** (layout not verified) |
-| `RECT` | `RECT, x, y, w, h, layer, …` | **not converted** (rare decoration) |
-| `SVGNODE` | `SVGNODE~{json}` | 3D model reference: `attrs.uuid/title/c_origin/c_rotation/z` |
+| `RECT` | `RECT, x, y, w, h, layer, id, …, width, fill, …` | filled → `fp_poly`, otherwise a 4-edge `fp_line` outline |
+| `ARC` | `ARC, width, layer, net, "M … A …", …` | flattened path → `fp_line` outline (pin-1 marker) |
+| `TEXT` | `TEXT, …, x, y, width, rotation, mirrored, layer, …, height, text, …, visible` | `fp_text user`; field 13 must be `1` for the text to show (LCSC3D's rule) |
+| `SVGNODE` | `SVGNODE~{json}` | 3D model reference: `attrs.uuid/title/c_origin/c_rotation/z`; the model sits at `c_origin` (rewritten from the model's own SVG outline when the two disagree) rotated by `c_rotation` and raised by `z` |
 
 ## Units, origin and axes
 
@@ -100,7 +103,10 @@ flag, which pin effects do not support.
   A bounding-box recentre shifts pins off their 100 mil grid.
 - **Footprints** are recentred on the pad bounding box, which is KiCad's convention for
   a package.
-- EasyEDA's Y axis grows downwards; both symbol and footprint geometry are Y-negated.
+- EasyEDA's Y axis grows downwards. KiCad **symbols** are Y-up, so symbol geometry is
+  Y-negated; KiCad **footprints** are Y-down like EasyEDA, so footprint geometry is
+  *not* Y-negated — only the origin is subtracted. Negating footprint Y mirrors the
+  package and swaps the pin numbers onto the wrong physical pads.
 
 ## Layer ids
 
@@ -114,6 +120,7 @@ as mask**.
 | 5 / 6 | top / bottom **paste** | `F.Paste` / `B.Paste` | LCSC3D's `LAYERS` |
 | 7 / 8 | top / bottom **mask** | `F.Mask` / `B.Mask` | LCSC3D's `LAYERS` |
 | 10 | outline | `Edge.Cuts` | — |
+| 11 | multilayer (all copper) | plated pads → `*.Cu`, no warning; SMD pads warn | C2906289 shell pads |
 | 12, 15 | documentation, mechanical | `Dwgs.User` | — |
 | 13 / 14 | top / bottom assembly | `F.Fab` / `B.Fab` | — |
 | 99 | component shape | `Dwgs.User` | 96–116 regions per part |
