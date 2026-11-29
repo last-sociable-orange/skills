@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -639,6 +640,119 @@ class TestCache:
 
     def test_unknown_url_misses(self, workdir):
         assert ResponseCache(workdir, ttl=60).get("https://example.invalid/other") is None
+
+    def test_unwritable_directory_falls_back_instead_of_disabling(self, workdir, monkeypatch):
+        blocked = workdir / "blocked"
+        blocked.write_text("a file, not a cache directory", encoding="utf-8")
+        monkeypatch.chdir(workdir)
+
+        cache = ResponseCache(blocked, ttl=60)
+        cache.put("https://example.invalid/x", b"payload")
+
+        assert cache.enabled, "a failed write must not switch the cache off"
+        assert cache.get("https://example.invalid/x") == b"payload"
+        assert (workdir / ".lcsc-libs-cache").is_dir()
+        assert cache.clear() >= 1
+
+    def test_fallback_entries_are_read_by_a_later_instance(self, workdir, monkeypatch):
+        """The throttle retry happens in a *new* process; the fallback must survive it."""
+        blocked = workdir / "blocked"
+        blocked.write_text("a file, not a cache directory", encoding="utf-8")
+        monkeypatch.chdir(workdir)
+
+        ResponseCache(blocked, ttl=60).put("https://example.invalid/x", b"payload")
+        later = ResponseCache(blocked, ttl=60)  # what the next process constructs
+
+        assert later.get("https://example.invalid/x") == b"payload", \
+            "a fresh instance forgot the fallback directory"
+        assert later.clear() >= 1
+
+
+class TestProductRecordsAreCached:
+    """The product record is what easyeda.com throttles with an HTTP 403."""
+
+    @staticmethod
+    def _payload() -> bytes:
+        return json.dumps({"success": True, "result": fixture("C25804")}).encode()
+
+    def test_a_cached_record_is_never_requested_again(self, workdir):
+        from easyeda import client as http
+        from libs.bundle import Fetcher
+
+        class NoNetwork:
+            def get(self, url, **kwargs):  # pragma: no cover - must not be reached
+                raise AssertionError("the product record went to the network again")
+
+        cache = ResponseCache(workdir, ttl=60)
+        cache.put(http.product_url("C25804"), self._payload())
+
+        result = Fetcher(NoNetwork(), cache).product("C25804")
+        assert result["title"] or result["lcsc"]
+
+    def test_a_miss_is_fetched_once_then_served_from_the_cache(self, workdir):
+        from easyeda import client as http
+        from libs.bundle import Fetcher
+
+        class OneResponse:
+            def __init__(self, body):
+                self.body = body
+                self.calls = 0
+
+            def get(self, url, **kwargs):
+                self.calls += 1
+                return http.Response(url=url, status=200, body=self.body)
+
+        client = OneResponse(self._payload())
+        cache = ResponseCache(workdir, ttl=60)
+        fetcher = Fetcher(client, cache)
+
+        first = fetcher.product("C25804")
+        second = fetcher.product("C25804")
+        assert first == second
+        assert client.calls == 1
+
+    def test_a_throttled_html_page_is_reported_not_cached(self, workdir):
+        from easyeda import client as http
+        from libs.bundle import Fetcher
+
+        class HtmlPage:
+            def get(self, url, **kwargs):
+                return http.Response(url=url, status=200, body=b"<html>403</html>")
+
+        cache = ResponseCache(workdir, ttl=60)
+        with pytest.raises(http.ParseError):
+            Fetcher(HtmlPage(), cache).product("C25804")
+        assert cache.get(http.product_url("C25804")) is None
+
+
+class TestOfflineMode:
+    """``--offline`` must neither touch the network nor leave a miss unexplained."""
+
+    def _run(self, workdir, monkeypatch, capsys):
+        import lcsc_libs
+
+        argv = ["lcsc_libs.py", "--cache-dir", str(workdir),
+                "--out", str(workdir / "out"), "--offline",
+                "fetch", "C25804", "--parts", "footprint"]
+        monkeypatch.setattr(sys, "argv", argv)
+        code = lcsc_libs.main()
+        return code, capsys.readouterr()
+
+    def test_a_cache_miss_fails_fast_without_a_request(self, workdir, monkeypatch, capsys):
+        code, captured = self._run(workdir, monkeypatch, capsys)
+        assert code == 1
+        assert "not in the cache" in captured.err, captured.err
+        assert "--offline" in captured.err
+
+    def test_a_populated_cache_rebuilds_offline(self, workdir, monkeypatch, capsys):
+        from easyeda import client as http
+
+        ResponseCache(workdir, ttl=60).put(
+            http.product_url("C25804"),
+            json.dumps({"success": True, "result": fixture("C25804")}).encode())
+        code, captured = self._run(workdir, monkeypatch, capsys)
+        assert code == 0
+        assert "kicad_mod" in captured.out, captured.err
 
 
 class TestManifest:

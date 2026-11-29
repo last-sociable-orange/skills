@@ -175,9 +175,19 @@ def fetch_product(client: HttpClient, part: str) -> dict:
     response = client.get(product_url(part))
     if response.status != 200:
         raise TransportError(f"easyeda.com answered HTTP {response.status} for {part}")
+    return parse_product(response.body, part)
+
+
+def parse_product(body: bytes, part: str) -> dict:
+    """Validate a cached product response and return its ``result`` object.
+
+    Split out of :func:`fetch_product` so the body can be served from the response
+    cache: the product record is the request easyeda.com throttles, so a re-run must
+    not need it again.
+    """
     try:
-        payload = response.json()
-    except ParseError:
+        payload = json.loads(body.decode("utf-8", "replace"))
+    except json.JSONDecodeError:
         raise ParseError(
             f"easyeda.com returned something other than JSON for {part} "
             "(the API throttles with an HTML page; retry later)") from None

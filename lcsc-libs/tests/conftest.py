@@ -7,6 +7,7 @@ delete, so scratch folders live under the skill's own ``.tmp`` tree instead.
 from __future__ import annotations
 
 import itertools
+import os
 import sys
 from pathlib import Path
 
@@ -22,7 +23,11 @@ _counter = itertools.count(1)
 
 @pytest.fixture
 def workdir() -> Path:
-    """A fresh, deletable scratch directory."""
-    path = TMP_ROOT / f"case-{next(_counter)}"
+    """A fresh, deletable scratch directory.
+
+    The process id is part of the name: the counter restarts at 1 in every pytest run,
+    so without it a second run inherits the cache files a previous run left behind.
+    """
+    path = TMP_ROOT / f"case-{os.getpid()}-{next(_counter)}"
     path.mkdir(parents=True, exist_ok=True)
     return path

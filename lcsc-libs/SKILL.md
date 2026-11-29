@@ -56,7 +56,15 @@ scratch folder such as `<project>/WIP`.
 | `--offline` | rebuild from the cache; no network requests |
 | `--model-prefix` | path written into the footprint's `(model …)` block |
 | `--cache-dir`, `--cache-ttl` | response cache (default TTL 7 days, `0` disables) |
-| `--interval` | seconds between requests (default 0.35) |
+| `--interval` | seconds between requests (default 0.35; see *Batches* below) |
+
+**Batches.** There is no interval that makes a large batch safe: `easyeda.com` answers
+HTTP 403 once enough requests have piled up in a short window, and the penalty outlives
+the batch (a 20-part burst at 0.35 s tripped it, and an immediate retry at 4 s was
+refused in full). What works: batch 20–30 parts, `--interval 3.5`, and on a run of 403s
+pause ~2 minutes and retry the failed subset. Every payload is cached, including the
+product record, so a part that was fetched once is never requested again — that is what
+makes the retry cheap.
 
 The default model prefix is `${KIPRJMOD}/../kicad_lib/Step`, and the STEP file is
 written to the output folder's own `Step/` directory. The manifest records both where
@@ -175,7 +183,13 @@ arrives as one 14-pin symbol, exactly as published. The converter would handle
 - Standard library only; needs **Python 3.10+** (no `requests`, no KiCad).
 - One part per `.kicad_sym` (by design, so parts can be added/removed independently).
 - `easyeda.com` throttles: repeated product calls return an HTML 403. The client paces
-  requests, retries once with backoff, and caches; if it still fails, wait and retry.
+  requests and caches every payload — product record included — so a part already fetched
+  is never requested twice; a throttled HTML page is never cached, so a retry stays a
+  real retry. There is no magic interval for a large batch: see *Batches* above.
+- The cache needs a writable directory. When `--cache-dir` (or `%LOCALAPPDATA%`, the
+  default) cannot be written — the usual case inside a sandbox — entries go to
+  `./.lcsc-libs-cache` and one line on stderr says so. Pass `--cache-dir` to choose
+  where they land.
 - Large STEP files (up to ~10 MB) are streamed to disk with a size cap.
 - To re-verify a generated library against KiCad itself (recommended after changing the
   converter), run from a normal shell — `kicad-cli` cannot open its registry key when
@@ -195,13 +209,15 @@ current.
 | Symptom | Fix |
 |---|---|
 | `easyeda.com has no component record for C…` | part number wrong, or the part has no EDA data at all |
-| `easyeda.com returned something other than JSON` | throttled (HTML 403): wait a minute, re-run; the cache makes retries cheap |
+| `easyeda.com answered HTTP 403` / `returned something other than JSON` | throttled: that is a cooldown, not a per-request gap. Pause ~2 minutes, retry the part; everything already fetched comes from the cache and costs nothing |
+| `not in the cache; --offline makes no network requests` | expected under `--offline` for a part never fetched: run it once *without* `--offline`, then offline rebuilds work |
 | `no symbol published for this part` | try another C-number for the same MPN |
 | Symbol is missing lines | the fetch warnings name any dropped op (`skipped unsupported symbol op …`); `PL`/`PG`/`PT`/`A` are all converted, so a skip there is a converter gap worth reporting |
 | Footprint pads look offset | check `selftest` still passes; if it does, report the part number — that is data, not conversion |
 | `(model …)` path does not resolve in KiCad | copy the STEP to `<project>/../kicad_lib/Step/` or re-run with `--model-prefix` |
 | 3D model sits wrong in the viewer | its raw STEP origin is misaligned (see *Assumed*); correct the `(offset …)` values by hand and report the part |
 | Cache seems stale | `python scripts/lcsc_libs.py clear-cache --yes` |
+| `… is not writable; caching responses in …` on stderr | the configured cache directory refused a write and the cache moved to `./.lcsc-libs-cache`; harmless, or pass `--cache-dir` to pick the location |
 
 ## Do / Don't
 

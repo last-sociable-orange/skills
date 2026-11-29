@@ -132,16 +132,30 @@ class Fetcher:
         self.cache = cache
         self.model_prefix = model_prefix
 
-    def _cached(self, url: str, *, max_bytes: int | None = None) -> bytes:
+    def _cached(self, url: str, *, max_bytes: int | None = None, parse=None):
+        """Serve *url* from the cache, else download it once and store it.
+
+        With *parse*, the payload is validated and converted before it is stored, so a
+        throttling HTML page never enters the cache: a refused request must stay
+        retryable, and ``parse`` raising is exactly that signal.
+        """
         hit = self.cache.get(url)
         if hit is not None:
-            return hit
+            return parse(hit) if parse else hit
         response = self.client.get(url, max_bytes=max_bytes)
+        value = parse(response.body) if parse else response.body
         self.cache.put(url, response.body)
-        return response.body
+        return value
 
     def product(self, part: str) -> dict:
-        return http.fetch_product(self.client, part)
+        """The EasyEDA component record, served from the cache when it is there.
+
+        This is the call easyeda.com throttles with an HTML 403, so it goes through
+        the cache like every other download; otherwise a retry re-requests exactly
+        the record that was refused.
+        """
+        return self._cached(http.product_url(part),
+                            parse=lambda body: http.parse_product(body, part))
 
     def fetch(self, part: str, out: Path, parts: tuple[str, ...]) -> Manifest:
         part = part.strip().upper()

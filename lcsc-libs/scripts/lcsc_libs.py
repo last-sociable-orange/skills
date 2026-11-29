@@ -63,9 +63,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def make_client(args) -> http.HttpClient:
+class OfflineTransport:
+    """The only transport ``--offline`` allows: none. The cache is the whole world.
+
+    Without this, a cache miss under ``--offline`` silently went to the network —
+    the opposite of the documented behaviour — and surfaced as a confusing
+    connection error instead of "fetch it once first".
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def get(self, url, *, max_bytes=None):
+        raise http.NotFoundError(
+            "not in the cache; --offline makes no network requests — "
+            "fetch the part once without --offline, then retry")
+
+
+def make_client(args) -> http.HttpClient | OfflineTransport:
     if args.offline:
-        return http.HttpClient(interval=0.0, timeout=args.timeout)
+        return OfflineTransport()
     return http.HttpClient(interval=args.interval, timeout=args.timeout)
 
 
@@ -74,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cache = ResponseCache(args.cache_dir, ttl=0.0 if args.offline else args.cache_ttl)
     if args.offline:
-        cache.ttl = DEFAULT_TTL  # read through, never fetch
+        cache.ttl = DEFAULT_TTL  # read through; OfflineTransport makes the fetch impossible
 
     if args.command == "check":
         print(f"python  : {sys.executable}")
