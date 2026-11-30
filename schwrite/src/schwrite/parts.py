@@ -1,4 +1,4 @@
-﻿"""From netlist + database + libraries to `Part` objects â€” the one place they meet.
+"""From netlist + database + libraries to `Part` objects â€” the one place they meet.
 
 Three sources decide one placed part, and this module keeps their precedence explicit:
 
@@ -67,9 +67,11 @@ def resolve_parts(netlist: Netlist, db: ComponentDb, library: SymbolLibrary) -> 
                 value=row.value,
                 description=_column(row, db, "Description"),
                 # The link. KiCad names an item inside a database library "<library>/<key>",
-                # so the LIB_ID is "<nickname>:<nickname>/<key>" — verified by ERC: this form
-                # resolves every symbol, "<nickname>:<key>" resolves none.
-                link_id=f"{db.nickname}:{db.nickname}/{row.key}",
+                # so the LIB_ID is "<table nickname>:<library>/<key>". The first segment is
+                # the project's `sym-lib-table` nickname — not the library's own name, which
+                # is why `db.link_nickname` exists (see `libtables.database_nickname`).
+                # Verified by ERC: a nickname the table does not declare resolves nothing.
+                link_id=f"{db.link_nickname}:{db.nickname}/{row.key}",
                 mpn=row.mpn,
                 lcsc=row.lcsc,
                 pins=dict(symbol.pins),

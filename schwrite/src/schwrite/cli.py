@@ -43,6 +43,13 @@ def _default_db(libs: Path) -> Path:
     return dblib.default_dbl_path(libs.parent)
 
 
+def _component_db(dbl: Path, out_dir: Path) -> dblib.ComponentDb:
+    """The component database, linked under the nickname the project's table gives it."""
+    db = dblib.ComponentDb(dbl)
+    db.link_nickname = libtables.database_nickname(out_dir, dbl, db.nickname)
+    return db
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     started = time.perf_counter()
     out_path = Path(args.out).resolve()
@@ -59,7 +66,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     try:
         loaded = netlist.load(Path(args.netlist))
-        db = dblib.ComponentDb(dbl)
+        db = _component_db(dbl, out_path.parent)
         library = symbols.SymbolLibrary(libs)
         resolved = parts.resolve_parts(loaded, db, library)
 
@@ -180,7 +187,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
         out_dir = page.parent
         libs = Path(args.libs) if args.libs else _default_libs(out_dir)
         dbl = Path(args.db) if args.db else _default_db(libs)
-        database = dblib.ComponentDb(dbl)
+        database = _component_db(dbl, out_dir)
         library = symbols.SymbolLibrary(libs)
 
         loaded = netlist.load(args.netlist)

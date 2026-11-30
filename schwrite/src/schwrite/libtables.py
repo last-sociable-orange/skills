@@ -91,7 +91,14 @@ def needs(parts, database, libs_root: str | Path, dbl_path: str | Path | None) -
             )
 
     if dbl_path:
-        nickname = getattr(database, "nickname", None) or Path(dbl_path).stem
+        # The table's nickname for this file, not the one the `.kicad_dbl` gives itself:
+        # `lib_id` resolves through the table, so the table's name is the only one that can
+        # be written here without declaring a second alias for the same database.
+        nickname = (
+            getattr(database, "link_nickname", "")
+            or getattr(database, "nickname", "")
+            or Path(dbl_path).stem
+        )
         add(
             SYMBOL_TABLE,
             nickname,
@@ -134,6 +141,58 @@ def _declared(text: str) -> dict[str, str]:
 
 def _resolve(out_dir: Path, uri: str) -> Path:
     return Path(uri.replace("${KIPRJMOD}", str(out_dir)))
+
+
+#: `(lib (name "…") (type "Database") (uri "…"))`, the order KiCad writes a row in.
+_DATABASE_ENTRY = re.compile(
+    r'\(lib\s+\(name\s+"([^"]+)"\)\s*\(type\s+"Database"\)\s*\(uri\s+"([^"]+)"\)'
+)
+
+
+def database_nickname(
+    out_dir: str | Path,
+    dbl_path: str | Path | None,
+    fallback: str = "",
+) -> str:
+    """The nickname this project's `sym-lib-table` gives the database `dbl_path`.
+
+    KiCad resolves an item as `<table nickname>:<name inside the library>`, so a page's
+    `lib_id` must carry the **table's** nickname — which need not be the name the
+    `.kicad_dbl` gives itself (a file called `components_db_windows.kicad_dbl` whose
+    library is named `components`). Get that wrong and every database symbol on the page
+    is unresolvable: KiCad's updater then reports "symbol not found" while echoing the
+    old `lib_id` as the new one.
+
+    Several entries may point at one file (an old and a new nickname). The one named after
+    the file wins, so the answer does not depend on the order the table happens to be in.
+    """
+    if not dbl_path:
+        return fallback
+    out_dir = Path(out_dir).resolve()
+    try:
+        text = (out_dir / SYMBOL_TABLE).read_text(encoding="utf-8")
+        wanted = Path(dbl_path).resolve()
+    except (OSError, UnicodeDecodeError):
+        return fallback
+
+    matches = [
+        name
+        for name, uri in _DATABASE_ENTRY.findall(text)
+        if _points_at(out_dir, uri, wanted)
+    ]
+    if not matches:
+        return fallback
+    stem = Path(dbl_path).stem
+    return stem if stem in matches else matches[0]
+
+
+def _points_at(out_dir: Path, uri: str, wanted: Path) -> bool:
+    """Does a table `uri` resolve to `wanted`? Compared case-insensitively on Windows."""
+    try:
+        candidate = _resolve(out_dir, uri).resolve()
+    except (OSError, ValueError):
+        return False
+    return os.path.normcase(str(candidate)) == os.path.normcase(str(wanted))
 
 
 def check(
