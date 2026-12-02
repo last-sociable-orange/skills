@@ -250,6 +250,24 @@ def update_record(connection: sqlite3.Connection, record: Record) -> int:
     return cursor.rowcount
 
 
+def update_columns(connection: sqlite3.Connection, rowid: int, values: dict[str, str]) -> int:
+    """Rewrite only the named columns of one row.
+
+    ``repair`` uses this to correct a symbol/footprint reference without touching
+    the value, price or parameters someone reviewed by hand — the reason it does
+    not go through :func:`update_record`, which overwrites all 79 other columns.
+    """
+    unknown = [name for name in values if name not in ALL_COLUMNS]
+    if unknown:
+        raise KeyError(f"unknown column(s): {', '.join(unknown)}")
+    assignments = ", ".join(f'"{name}" = ?' for name in values)
+    cursor = connection.execute(
+        f'UPDATE "{TABLE_NAME}" SET {assignments} WHERE rowid = ?',
+        [values[name] for name in values] + [rowid],
+    )
+    return cursor.rowcount
+
+
 class transaction:
     """``with transaction(connection):`` — explicit begin/commit/rollback."""
 

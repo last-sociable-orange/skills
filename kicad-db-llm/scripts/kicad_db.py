@@ -7,10 +7,12 @@
     python scripts/kicad_db.py add     C25804 --value 10k
     python scripts/kicad_db.py stage   C8734 --bundle WIP/lcsc-libs-out
     python scripts/kicad_db.py verify
+    python scripts/kicad_db.py repair  --dry-run
 
 ``plan``, ``check``, ``catalog``, ``verify``, ``show`` and ``selftest`` never
-write anything. ``apply``, ``add`` and ``stage`` write, and take ``--dry-run`` to
-show exactly what they would do first. Standard library only — no packages.
+write anything. ``apply``, ``add``, ``stage`` and ``repair`` write, and take
+``--dry-run`` to show exactly what they would do first. Standard library only —
+no packages.
 """
 
 from __future__ import annotations
@@ -95,6 +97,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     verify = sub.add_parser("verify", help="check every row against the library tree")
     _common(verify)
+
+    repair_cmd = sub.add_parser(
+        "repair", help="point stale symbol/footprint columns at the files on disk")
+    _common(repair_cmd)
+    repair_cmd.add_argument("--dry-run", action="store_true",
+                            help="show the changes and write nothing")
 
     show = sub.add_parser("show", help="print one row")
     _common(show)
@@ -362,7 +370,16 @@ def _auto_stage(args, config, lookup: Lookup, bundles: dict) -> bool:
                          bundle_symbol=bundle.symbol, bundle_footprint=bundle.footprint)
         if mapping.uses_standard_symbol and mapping.uses_standard_footprint:
             continue  # the standard library already covers this part
-        results.append(stage(config, mapping.name, bundle, apply=True))
+        results.append(
+            stage(
+                config,
+                mapping.name,
+                bundle,
+                apply=True,
+                symbol_name=mapping.symbol_stem,
+                footprint_name=mapping.footprint_stem,
+            )
+        )
     print(report.stages_text(results))
     return all(result.ok for result in results)
 
@@ -378,7 +395,14 @@ def _auto_stage_one(args, config, part, bundles: dict) -> bool:
                      bundle_symbol=bundle.symbol, bundle_footprint=bundle.footprint)
     if mapping.uses_standard_symbol and mapping.uses_standard_footprint:
         return True  # the standard library already covers this part
-    result = stage(config, mapping.name, bundle, apply=True)
+    result = stage(
+        config,
+        mapping.name,
+        bundle,
+        apply=True,
+        symbol_name=mapping.symbol_stem,
+        footprint_name=mapping.footprint_stem,
+    )
     print(report.stages_text([result]))
     return result.ok
 
@@ -449,6 +473,8 @@ def command_stage(args) -> int:
         mapping = decide(part, line, libs, mode=args.mode,
                          bundle_symbol=bundle.symbol, bundle_footprint=bundle.footprint)
         name = mapping.name
+        symbol_name = mapping.symbol_stem
+        footprint_name = mapping.footprint_stem
         if mapping.uses_standard_symbol and mapping.uses_standard_footprint:
             print(
                 f"{part.identity} is covered by the standard library "
@@ -458,9 +484,17 @@ def command_stage(args) -> int:
             return 0
     else:
         name = args.name
+        symbol_name = footprint_name = ""
 
     dry_run = args.dry_run
-    result = stage(config, name, bundle, apply=not dry_run)
+    result = stage(
+        config,
+        name,
+        bundle,
+        apply=not dry_run,
+        symbol_name=symbol_name,
+        footprint_name=footprint_name,
+    )
     print(report.stages_text([result]))
     if dry_run:
         print("")
@@ -486,6 +520,21 @@ def command_verify(args) -> int:
     else:
         print(report.verify_text(result))
     return 1 if result.problems else 0
+
+
+def command_repair(args) -> int:
+    config = _config(args)
+    libs = LibrarySet(config)
+    try:
+        result = runner.repair(config, libs, apply=not args.dry_run)
+    except schema.DatabaseProblem as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(report.dumps(report.repair_json(result)))
+    else:
+        print(report.repair_text(result))
+    return 1 if result.unresolved else 0
 
 
 def command_show(args) -> int:
@@ -530,6 +579,7 @@ COMMANDS = {
     "add": command_add,
     "stage": command_stage,
     "verify": command_verify,
+    "repair": command_repair,
     "show": command_show,
     "selftest": command_selftest,
 }

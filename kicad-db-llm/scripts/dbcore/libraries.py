@@ -2,6 +2,14 @@
 
     does ``Nickname:Name`` point at something that exists, and what is inside it?
 
+Two answers matter to the rest of the skill, and they are not the same question:
+
+* :meth:`LibrarySet.resolve_symbol` / :meth:`LibrarySet.resolve_footprint` — does a
+  row's ``Nickname:Name`` reach a file at all (``verify``);
+* :func:`stem_names_part` — does a file's *name* carry a part's full part number,
+  which is what :mod:`dbcore.mapping` and ``repair`` use to notice that a row names
+  a shortened form of a part while the tree holds the full one.
+
 Nothing here writes to the standard libraries. :func:`assert_writable` refuses any
 path that lands in ``Standard.kicad_sym`` or ``Standard.pretty`` so a bug cannot
 silently edit the user's curated library.
@@ -9,11 +17,66 @@ silently edit the user's curated library.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import sexpr
 from .config import Config, Location
+
+#: Characters a library name may not carry; every run of them becomes one ``_``.
+_UNSAFE = re.compile(r"[^A-Za-z0-9._+-]+")
+
+#: What may separate a part number from the rest of a file name (``IC_``, ``_VSSOP-8``).
+_NAME_SEPARATORS = "_-.#"
+
+
+def sanitise_name(text: str, *, fallback: str = "PART") -> str:
+    cleaned = _UNSAFE.sub("_", (text or "").strip()).strip("._")
+    cleaned = re.sub(r"_{2,}", "_", cleaned)
+    return cleaned or fallback
+
+
+def name_key(text: str) -> str:
+    """A part number folded the way a file name folds it: sanitised, lower-cased."""
+    return sanitise_name(text, fallback="").lower()
+
+
+def stem_names_part(stem: str, *needles: str) -> bool:
+    """True when *stem* carries one of *needles* as a whole part number.
+
+    The worker names a staged file after the **full product number** on the
+    datasheet (``CON_GH1.25mm-3P-WT``), while the storefront's MPN can be the
+    abbreviated ordering code (``GH1.25-3P-WT``) and the type prefix is not
+    fixed per library (``IC_TPP053010-S56R`` symbol, ``SW_TPP053010-S56R``
+    footprint). So the test is "does the file name contain this part number,
+    bounded by name separators", not "is it equal":
+
+    * ``CON_GH1.25mm-3P-WT`` carries ``GH1.25mm-3P-WT`` (``_`` before it),
+    * ``IC_LSF0102DCUR_VSSOP-8`` carries ``LSF0102DCUR`` (``_`` on both sides),
+    * ``CON_GH1.25mm-3P-WT`` does **not** carry ``GH1.25-3P-WT`` — the shortened
+      ordering code is a different string, and that difference is the defect this
+      helper exists to find.
+
+    A needle shorter than four characters is ignored: ``2`` or ``10k`` would match
+    half the library, and a guess is worse than no suggestion.
+    """
+    folded = name_key(stem)
+    if not folded:
+        return False
+    for needle in needles:
+        want = name_key(needle)
+        if len(want) < 4:
+            continue
+        start = folded.find(want)
+        while start != -1:
+            end = start + len(want)
+            before = start == 0 or folded[start - 1] in _NAME_SEPARATORS
+            after = end == len(folded) or folded[end] in _NAME_SEPARATORS
+            if before and after:
+                return True
+            start = folded.find(want, start + 1)
+    return False
 
 
 class LibraryProblem(RuntimeError):
@@ -295,6 +358,22 @@ class LibrarySet:
             self._part_symbols = found
         return self._part_symbols
 
+    def part_symbol_names(self) -> list[str]:
+        """Every downloaded symbol on disk, exactly as a row may name it."""
+        return _file_stems(self.part_symbol_folder, self.config.symbol_suffix)
+
+    def part_footprint_names(self) -> list[str]:
+        """Every downloaded footprint on disk, exactly as a row may name it."""
+        return _file_stems(self.part_footprint_folder, self.config.footprint_suffix)
+
+    def matching_part_symbols(self, *needles: str) -> list[str]:
+        """Downloaded symbol stems that carry one of *needles* as a part number."""
+        return [name for name in self.part_symbol_names() if stem_names_part(name, *needles)]
+
+    def matching_part_footprints(self, *needles: str) -> list[str]:
+        """Downloaded footprint stems that carry one of *needles* as a part number."""
+        return [name for name in self.part_footprint_names() if stem_names_part(name, *needles)]
+
     def part_symbol(self, name: str) -> SymbolInfo | None:
         path = self.part_symbol_path(name)
         if not path.is_file():
@@ -417,6 +496,16 @@ class LibrarySet:
             )
             rows.append(("downloaded footprint count", str(count), "ok"))
         return rows
+
+
+def _file_stems(folder: Path, suffix: str) -> list[str]:
+    if not folder.is_dir():
+        return []
+    return sorted(
+        item.stem
+        for item in folder.iterdir()
+        if item.is_file() and item.suffix == suffix
+    )
 
 
 def _state(location: Location) -> str:

@@ -1,4 +1,4 @@
-"""Plan a BOM, commit it, and check a database against the library tree."""
+"""Plan a BOM, commit it, check a database against the library tree, and repair it."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from . import schema
 from .config import Config
 from .lcsc import Lookup, LookupProblem, StorefrontRefused
-from .libraries import LibrarySet
+from .libraries import LibrarySet, stem_names_part
 from .mapping import Mapping, build_record, decide
 from .parts import BomLine, Part
 from .stage import BundlePart
@@ -251,7 +251,20 @@ class VerifyReport:
 
 
 def verify(config: Config, libs: LibrarySet) -> VerifyReport:
-    """Check every row's symbol/footprint reference against the files on disk."""
+    """Check every row's symbol/footprint reference against the files on disk.
+
+    Two failures are reported, because they break a design differently:
+
+    * the reference resolves to nothing — KiCad cannot place the part at all;
+    * the reference resolves, but the file it reaches does not carry this row's
+      part number — KiCad silently places *another* part, which is worse. This is
+      a problem when the tree holds a file that *does* carry the part number (the
+      row is pointing at the wrong file), and a warning when it does not (the name
+      may be a shared/family file that only a human can judge).
+
+    Every failure names the file the tree does have for that part number, so the
+    report says what to change, not only what is wrong.
+    """
     report = VerifyReport()
     connection = schema.open_database(config.database, create=False)
     try:
@@ -261,31 +274,7 @@ def verify(config: Config, libs: LibrarySet) -> VerifyReport:
     report.rows = len(rows)
     for row in rows:
         record = schema.record_from_row(row)
-        problems: list[str] = []
-        warnings: list[str] = []
-        seen: set[str] = set()
-        for column in ("KicadSymbolLibrary", "KicadFootprintLibrary"):
-            reference = record.values.get(column, "").strip()
-            if not reference:
-                problems.append(f"{column} is empty")
-                continue
-            symbol = column == "KicadSymbolLibrary"
-            key = f"{column}:{reference}"
-            if key in seen:
-                continue
-            seen.add(key)
-            if symbol:
-                info, problem = libs.resolve_symbol(reference)
-            else:
-                info, problem = libs.resolve_footprint(reference)
-            if info is None:
-                problems.append(f"{reference}: {problem}")
-            elif not symbol:
-                model = getattr(info, "model", "")
-                if model:
-                    step = _step_from_reference(config, model)
-                    if step is not None and not step.is_file():
-                        warnings.append(f"{reference} references a missing model {step}")
+        problems, warnings = row_problems(config, libs, record)
         if problems:
             report.problems.append(RowProblem(record.mpn, int(row["rowid"]), problems))
         elif warnings:
@@ -299,6 +288,109 @@ def verify(config: Config, libs: LibrarySet) -> VerifyReport:
             "duplicate MPNs: " + ", ".join(f"{mpn} (x{count})" for mpn, count in duplicates)
         )
     return report
+
+
+def row_problems(
+    config: Config, libs: LibrarySet, record: schema.Record
+) -> tuple[list[str], list[str]]:
+    """The problems and warnings of one row, phrased for the report."""
+    problems: list[str] = []
+    warnings: list[str] = []
+    for column in ("KicadSymbolLibrary", "KicadFootprintLibrary"):
+        reference = record.values.get(column, "").strip()
+        symbol = column == "KicadSymbolLibrary"
+        if not reference:
+            problems.append(f"{column} is empty")
+            continue
+        info, problem = (
+            libs.resolve_symbol(reference) if symbol else libs.resolve_footprint(reference)
+        )
+        if info is None:
+            problems.append(_missing_reference(config, libs, record, column, reference, problem))
+            continue
+        text, is_problem = _wrong_part(libs, record, column, reference)
+        if text:
+            (problems if is_problem else warnings).append(text)
+            continue
+        if not symbol:
+            model = getattr(info, "model", "")
+            if model:
+                step = _step_from_reference(config, model)
+                if step is not None and not step.is_file():
+                    warnings.append(f"{reference} references a missing model {step}")
+    return problems, warnings
+
+
+def _missing_reference(
+    config: Config,
+    libs: LibrarySet,
+    record: schema.Record,
+    column: str,
+    reference: str,
+    problem: str,
+) -> str:
+    """``reference: why it is missing``, plus the file the tree does have."""
+    matches = _part_files(libs, record, column)
+    text = f"{reference}: {problem}"
+    if matches:
+        text += (
+            "; the tree has " + _listing(matches) + " for this part — point the row at it "
+            "(repair rewrites only this column)"
+        )
+    elif not _uses_standard(libs, reference):
+        text += "; no file in the library folder carries this part number either"
+    return text
+
+
+def _wrong_part(
+    libs: LibrarySet, record: schema.Record, column: str, reference: str
+) -> tuple[str, bool]:
+    """A reference that resolves, but to a file for some other part.
+
+    Returns ``(text, is_problem)``. When the tree holds a file that carries this
+    row's part number the row is pointing at the wrong file and must be repaired
+    (``True``); when it does not, the name may be a shared family file, so it is
+    reported for a human to judge (``False``).
+    """
+    if _uses_standard(libs, reference):
+        return "", False
+    name = reference.partition(":")[2]
+    if stem_names_part(name, record.mpn, record.lcsc):
+        return "", False
+    matches = _part_files(libs, record, column)
+    text = (
+        f"{reference} resolves, but that name does not carry this row's part number "
+        f"({record.mpn or record.lcsc or 'unknown'})"
+    )
+    if matches:
+        text += "; the tree has " + _listing(matches) + " — point the row at it"
+        return text, True
+    return text + "; check that this is the file for this part", False
+
+
+def _part_files(libs: LibrarySet, record: schema.Record, column: str) -> list[str]:
+    """Files in the tree that carry *record*'s part number.
+
+    Only the row's own numbers are used, never the reference being checked: a
+    candidate list that contains the reference itself would "confirm" every name.
+    """
+    needles = [record.mpn, record.lcsc]
+    if column == "KicadSymbolLibrary":
+        return libs.matching_part_symbols(*needles)
+    return libs.matching_part_footprints(*needles)
+
+
+def _uses_standard(libs: LibrarySet, reference: str) -> bool:
+    nickname = reference.partition(":")[0]
+    return nickname in (
+        libs.config.standard_symbol.nickname,
+        libs.config.standard_footprints.nickname,
+    )
+
+
+def _listing(names: list[str], limit: int = 4) -> str:
+    shown = ", ".join(names[:limit])
+    return shown + (f" (+{len(names) - limit} more)" if len(names) > limit else "")
 
 
 def _step_from_reference(config: Config, reference: str) -> Path | None:
@@ -322,3 +414,98 @@ def _duplicates(rows) -> list[tuple[str, int]]:
         ((mpn, count) for mpn, count in counts.items() if count > 1),
         key=lambda item: (-item[1], item[0]),
     )
+
+
+# -- repair ----------------------------------------------------------------
+
+
+@dataclass
+class RowFix:
+    mpn: str
+    rowid: int
+    column: str
+    before: str
+    after: str
+
+
+@dataclass
+class RepairReport:
+    rows: int = 0
+    fixes: list[RowFix] = field(default_factory=list)
+    unresolved: list[RowProblem] = field(default_factory=list)
+    written: int = 0
+    dry_run: bool = True
+
+
+def repair(config: Config, libs: LibrarySet, *, apply: bool = False) -> RepairReport:
+    """Rewrite only ``KicadSymbolLibrary``/``KicadFootprintLibrary`` to the files on disk.
+
+    The hand-repair for a database whose rows name a shortened part number: the
+    row's MPN says *which* part is wanted, the folder says what that part's files
+    are called, and the row is made to follow the files. Nothing else is touched —
+    no value, price or parameter — and nothing is renamed on disk.
+
+    A row whose reference resolves, but whose name cannot be tied to the part, is left
+    alone: the name may be a shared family file that only a human can judge (``verify``
+    warns about it). A row with no candidate file at all, or with several, is reported
+    rather than guessed — guessing would put the wrong part on a board, which is the
+    failure this command exists to prevent.
+    """
+    report = RepairReport(dry_run=not apply)
+    connection = schema.open_database(config.database, create=False)
+    try:
+        rows = schema.all_rows(connection)
+        report.rows = len(rows)
+        for row in rows:
+            record = schema.record_from_row(row)
+            rowid = int(row["rowid"])
+            changes: dict[str, str] = {}
+            for column in ("KicadSymbolLibrary", "KicadFootprintLibrary"):
+                reference = record.values.get(column, "").strip()
+                fixed, why = _repaired_reference(libs, record, column, reference)
+                if fixed:
+                    changes[column] = fixed
+                    report.fixes.append(RowFix(record.mpn, rowid, column, reference, fixed))
+                elif why:
+                    report.unresolved.append(
+                        RowProblem(record.mpn, rowid, [f"{column}: {why}"])
+                    )
+            if changes and apply:
+                with schema.transaction(connection):
+                    schema.update_columns(connection, rowid, changes)
+                report.written += len(changes)
+    finally:
+        connection.close()
+    return report
+
+
+def _repaired_reference(
+    libs: LibrarySet, record: schema.Record, column: str, reference: str
+) -> tuple[str, str]:
+    """The reference this row should use, or ``""`` plus the reason it cannot be chosen."""
+    symbol = column == "KicadSymbolLibrary"
+    if not reference:
+        return "", "the column is empty; the stored part number alone cannot choose a file"
+    name = reference.partition(":")[2]
+    info, problem = libs.resolve_symbol(reference) if symbol else libs.resolve_footprint(reference)
+    if info is not None and (
+        _uses_standard(libs, reference) or stem_names_part(name, record.mpn, record.lcsc)
+    ):
+        return "", ""  # already names the right file
+
+    matches = _part_files(libs, record, column)
+    part = record.mpn or record.lcsc or "this part"
+    if not matches:
+        if info is not None:
+            return "", ""  # it resolves; verify warns, and only a human can judge the name
+        return "", f"{reference}: {problem}; no file in the folder carries {part}"
+    if len(matches) > 1:
+        return "", (
+            f"{reference} does not name this part, and {len(matches)} files carry it: "
+            + ", ".join(matches)
+            + "; choose one with --symbol/--footprint on 'add', or by hand"
+        )
+    stem = matches[0]
+    nickname = libs.part_symbol_nickname(stem) if symbol else libs.part_footprint_nickname(stem)
+    return f"{nickname}:{stem}", ""
+

@@ -62,6 +62,12 @@ part.
 |---|---|
 | `KicadSymbolLibrary` | the symbol that is placed; KiCad splits it at `:` into library nickname and symbol name |
 | `KicadFootprintLibrary` | the footprint a placed symbol gets; same `nickname:name` split |
+
+Both names are resolved **by file stem in `kicad_lib`**, and the name must carry the
+row's part number: a row naming a shortened MPN (`Symbol:CON_GH1.25-3P-WT` while the
+file is `CON_GH1.25mm-3P-WT`) is a broken row even though a row with that shape looks
+plausible. `kicad_db.py verify` reports it and `kicad_db.py repair` fixes it —
+see [`library-layout.md`](library-layout.md) ("The row follows the file, not the MPN").
 | `Value`, `Description` | what the chooser shows |
 | every other column listed in the `.kicad_dbl` | becomes a symbol **field** on the schematic symbol, so the BOM carries MPN, price and stock without extra work |
 | `Datasheet` property in the `.kicad_dbl` | mapped from `DatasheetUrl` in this workspace's file |

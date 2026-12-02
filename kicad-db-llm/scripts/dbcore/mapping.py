@@ -14,6 +14,13 @@ The rules this encodes (they are the project's rules, not preferences):
    the downloaded symbol is used and the report says why.
 
 The standard symbols/footprints are only ever *read*.
+
+One thing is decided before any of that and applies to every downloaded part: a
+row names the **file that is on disk**, not a name derived from the storefront's
+MPN. The worker stages a file under the datasheet's full product number, the
+storefront sells an abbreviated ordering code, and the type prefix is not even
+fixed per library (``IC_…`` symbol, ``SW_…`` footprint) — so the constructed name
+is only used when no file for that part exists yet.
 """
 
 from __future__ import annotations
@@ -24,11 +31,14 @@ from pathlib import Path
 
 from . import classify as classify_mod
 from .classify import Classification
-from .libraries import FootprintInfo, LibrarySet, SymbolInfo
+from .libraries import (
+    FootprintInfo,
+    LibrarySet,
+    SymbolInfo,
+    sanitise_name,
+)
 from .parts import BomLine, Part
 from .schema import Record
-
-_UNSAFE = re.compile(r"[^A-Za-z0-9._+-]+")
 
 #: Symbols whose name states the package they were drawn for.
 _PACKAGE_LOCKED = (
@@ -57,12 +67,6 @@ POLARITY_FREE = {
 MODES = ("auto", "all", "off")
 
 
-def sanitise_name(text: str, *, fallback: str = "PART") -> str:
-    cleaned = _UNSAFE.sub("_", (text or "").strip()).strip("._")
-    cleaned = re.sub(r"_{2,}", "_", cleaned)
-    return cleaned or fallback
-
-
 def library_name(product_type: str, part: Part) -> str:
     """``IC`` + ``STM32G431C6T6`` → ``IC_STM32G431C6T6``."""
     identity = sanitise_name(part.mpn or part.lcsc, fallback=part.lcsc or "PART")
@@ -79,6 +83,9 @@ class Mapping:
     name: str
     symbol: str = ""
     footprint: str = ""
+    #: stems of the files the row must name; empty means "use ``name``"
+    symbol_name: str = ""
+    footprint_name: str = ""
     symbol_source: str = "downloaded"  # "standard" | "downloaded" | "override"
     footprint_source: str = "downloaded"
     evidence: list[str] = field(default_factory=list)
@@ -91,6 +98,14 @@ class Mapping:
     @property
     def ok(self) -> bool:
         return not self.blockers
+
+    @property
+    def symbol_stem(self) -> str:
+        return self.symbol_name or self.name
+
+    @property
+    def footprint_stem(self) -> str:
+        return self.footprint_name or self.name
 
     @property
     def uses_standard_symbol(self) -> bool:
@@ -120,15 +135,22 @@ def decide(
     mapping = Mapping(part=part, classification=classification, name=name)
     mapping.evidence.extend(classification.evidence)
 
+    # A row must name a file that exists. When the tree already holds this part's
+    # symbol or footprint under another name, follow the file — that is the only
+    # name KiCad can resolve, and it is the one carrying the full part number. A
+    # name given in the BOM is an instruction, so it is never second-guessed.
+    if not line.name.strip():
+        _align_to_files(mapping, libs)
+
     # Downloaded material: staged in kicad_lib, or still in the lcsc-libs bundle.
-    downloaded_symbol = libs.part_symbol(name)
+    downloaded_symbol = libs.part_symbol(mapping.symbol_stem)
     if downloaded_symbol is None and bundle_symbol is not None and bundle_symbol.is_file():
         from .libraries import read_symbol_file
 
         symbols = read_symbol_file(bundle_symbol)
         downloaded_symbol = symbols.get(name) or (next(iter(symbols.values())) if symbols else None)
 
-    downloaded_footprint = libs.part_footprint(name)
+    downloaded_footprint = libs.part_footprint(mapping.footprint_stem)
     if downloaded_footprint is None and bundle_footprint is not None and bundle_footprint.is_file():
         from .libraries import read_footprint_file
 
@@ -139,6 +161,74 @@ def decide(
     _cross_check(mapping, libs, downloaded_symbol)
     _part_warnings(mapping)
     return mapping
+
+
+def _align_to_files(mapping: Mapping, libs: LibrarySet) -> None:
+    """Let an existing file decide the row's name, for the symbol and footprint apart.
+
+    ``mapping.name`` is built from the storefront MPN, and a staged file may carry
+    a longer, different name — the datasheet's full product number, a package
+    suffix, or another type prefix. This looks the part up in both folders and
+    adopts the file's stem when it is unambiguous; the decision functions report it
+    when the adopted name is the one the row ends up using.
+
+    The symbol and the footprint are aligned separately on purpose: this tree
+    stages ``IC_TPP053010-S56R`` (symbol) beside ``SW_TPP053010-S56R``
+    (footprint), and one shared name cannot name both.
+    """
+    needles = [
+        mapping.part.mpn,
+        mapping.part.identity,
+        mapping.part.lcsc,
+        mapping.name,
+    ]
+    mapping.symbol_name = _adopted_stem(
+        mapping,
+        libs.part_symbol_names(),
+        libs.matching_part_symbols(*needles),
+        kind="symbol",
+        suffix=libs.config.symbol_suffix,
+    )
+    mapping.footprint_name = _adopted_stem(
+        mapping,
+        libs.part_footprint_names(),
+        libs.matching_part_footprints(*needles),
+        kind="footprint",
+        suffix=libs.config.footprint_suffix,
+    )
+
+
+def _adopted_stem(
+    mapping: Mapping,
+    available: list[str],
+    matches: list[str],
+    *,
+    kind: str,
+    suffix: str,
+) -> str:
+    """The stem the row should use, or ``""`` when ``mapping.name`` is already right."""
+    if mapping.name in available:
+        return ""  # the built name *is* a file on disk: nothing to align
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        mapping.warnings.append(
+            f"{len(matches)} {kind} files carry this part number ("
+            + ", ".join(f"{name}{suffix}" for name in matches)
+            + "); name the one to use in the BOM's name/symbol/footprint column"
+        )
+    return ""
+
+
+def _file_evidence(mapping: Mapping, kind: str, file_name: str) -> str:
+    """The evidence line for a reference, saying so when the row follows the file."""
+    stem = mapping.symbol_stem if kind == "symbol" else mapping.footprint_stem
+    if stem != mapping.name:
+        return (
+            f"{kind} from the downloaded file {file_name}; the row names {stem}, the name "
+            f"on disk, not {mapping.name} built from the MPN"
+        )
+    return f"{kind} from the downloaded file {file_name}"
 
 
 # -- footprint -------------------------------------------------------------
@@ -176,16 +266,16 @@ def _decide_footprint(
         )
         return
 
-    nickname = libs.part_footprint_nickname(mapping.name)
-    target = libs.part_footprint_path(mapping.name)
+    nickname = libs.part_footprint_nickname(mapping.footprint_stem)
+    target = libs.part_footprint_path(mapping.footprint_stem)
     if downloaded is not None:
-        mapping.footprint = f"{nickname}:{mapping.name}"
+        mapping.footprint = f"{nickname}:{mapping.footprint_stem}"
         mapping.footprint_source = "downloaded"
         mapping.footprint_info = downloaded
-        mapping.evidence.append(f"footprint from the downloaded file {downloaded.path.name}")
+        mapping.evidence.append(_file_evidence(mapping, "footprint", downloaded.path.name))
         return
     if bundle_path is not None and bundle_path.is_file():
-        mapping.footprint = f"{nickname}:{mapping.name}"
+        mapping.footprint = f"{nickname}:{mapping.footprint_stem}"
         mapping.footprint_source = "downloaded"
         mapping.evidence.append(
             f"footprint not in the standard library for {mapping.classification.label}; "
@@ -193,7 +283,7 @@ def _decide_footprint(
         )
         mapping.blockers.append(
             f"footprint {bundle_path.name} is not staged at {target}; "
-            f"run 'stage' first (or copy it there as {mapping.name}.kicad_mod)"
+            f"run 'stage' first (or copy it there as {mapping.footprint_stem}.kicad_mod)"
         )
         return
     mapping.blockers.append(
@@ -289,21 +379,21 @@ def _use_downloaded_symbol(
     downloaded: SymbolInfo | None,
     bundle_path: Path | None,
 ) -> None:
-    nickname = libs.part_symbol_nickname(mapping.name)
-    target = libs.part_symbol_path(mapping.name)
+    nickname = libs.part_symbol_nickname(mapping.symbol_stem)
+    target = libs.part_symbol_path(mapping.symbol_stem)
     if downloaded is not None:
-        mapping.symbol = f"{nickname}:{mapping.name}"
+        mapping.symbol = f"{nickname}:{mapping.symbol_stem}"
         mapping.symbol_source = "downloaded"
         mapping.symbol_info = downloaded
-        mapping.evidence.append(f"symbol from the downloaded file {downloaded.path.name}")
+        mapping.evidence.append(_file_evidence(mapping, "symbol", downloaded.path.name))
         return
     if bundle_path is not None and bundle_path.is_file():
-        mapping.symbol = f"{nickname}:{mapping.name}"
+        mapping.symbol = f"{nickname}:{mapping.symbol_stem}"
         mapping.symbol_source = "downloaded"
         mapping.evidence.append(f"symbol would come from the bundle file {bundle_path.name}")
         mapping.blockers.append(
             f"symbol {bundle_path.name} is not staged at {target}; "
-            f"run 'stage' first (or copy it there as {mapping.name}.kicad_sym)"
+            f"run 'stage' first (or copy it there as {mapping.symbol_stem}.kicad_sym)"
         )
         return
     mapping.blockers.append(
@@ -445,11 +535,17 @@ def _cross_check(mapping: Mapping, libs: LibrarySet, downloaded: SymbolInfo | No
                     "the footprint has no 3D model reference; the board will show no model"
                 )
             else:
-                step = libs.step_file(mapping.name)
+                # the worker names the STEP file after either the footprint stem or
+                # the library name; accept both before calling it missing
+                stems = [mapping.footprint_stem]
+                if mapping.name not in stems:
+                    stems.append(mapping.name)
+                step = next((hit for hit in map(libs.step_file, stems) if hit is not None), None)
                 if step is None:
                     mapping.warnings.append(
-                        f"the footprint references {model} but {libs.config.step_folder}/"
-                        f"{mapping.name}.stp is missing"
+                        f"the footprint references {model} but none of "
+                        + ", ".join(f"{libs.config.step_folder}/{stem}.stp" for stem in stems)
+                        + " exists"
                     )
 
     if downloaded is None and mapping.symbol_source == "standard":

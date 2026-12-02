@@ -58,9 +58,15 @@ wrapper key.
 |---|---|
 | `value` | `Value` column; otherwise the store's derived value, then the MPN |
 | `symbol` / `footprint` | explicit `Library:Name`; validated like everything else (unresolved or pin-mismatched values block the row) |
-| `name` | stem used for the downloaded symbol/footprint/STEP files; default `<TYPE>_<MPN>` |
+| `name` | stem used for the downloaded symbol/footprint/STEP files; default `<TYPE>_<MPN>` — but an existing file for the part wins over the default, and its name may differ (full product number, another type prefix, a package suffix) |
 | `type` | product-type prefix when classification picks the wrong one |
 | `keywords` | `Keywords` column, since the store payload has no keywords |
+
+An override is only a tie-breaker. When the folder already holds this part's symbol or
+footprint under a name the default would not produce, `plan` names that file and says so
+in an `evidence:` line; when two files carry the part number it warns instead of
+choosing. See [`library-layout.md`](library-layout.md) ("The row follows the file, not
+the MPN").
 
 ## Report
 
@@ -91,7 +97,7 @@ for review before a write.
 | Code | Meaning |
 |---|---|
 | 0 | every line is `INSERT`, `UPDATE` or `SKIP` |
-| 1 | at least one line is `BLOCKED`/`ERROR`, or `verify` found problems |
+| 1 | at least one line is `BLOCKED`/`ERROR`, `verify` found problems, or `repair` left a row it could not fix |
 | 2 | usage or configuration problem (no library root, bad BOM header, foreign database schema) |
 
 A non-zero exit is informative, not fatal: the rows that could be decided have

@@ -165,12 +165,22 @@ def stage(
     bundle: BundlePart,
     *,
     apply: bool,
+    symbol_name: str = "",
+    footprint_name: str = "",
 ) -> StageResult:
-    """Copy *bundle* into the library tree as *name* (dry run unless ``apply``)."""
+    """Copy *bundle* into the library tree as *name* (dry run unless ``apply``).
+
+    ``symbol_name`` and ``footprint_name`` override *name* for one artefact each.
+    The row may already name a file that carries the full part number under another
+    type prefix (``IC_X`` symbol, ``SW_X`` footprint); staging must then write the
+    artefact the row names instead of a second copy beside it.
+    """
+    symbol_stem = symbol_name or name
+    footprint_stem = footprint_name or name
     result = StageResult(name=name)
-    symbol_target = config.part_symbols.path / f"{name}{config.symbol_suffix}"
-    footprint_target = config.part_footprints.path / f"{name}{config.footprint_suffix}"
-    model_target = config.step_folder / f"{name}.stp"
+    symbol_target = config.part_symbols.path / f"{symbol_stem}{config.symbol_suffix}"
+    footprint_target = config.part_footprints.path / f"{footprint_stem}{config.footprint_suffix}"
+    model_target = config.step_folder / f"{footprint_stem}.stp"
 
     for path in (symbol_target, footprint_target, model_target):
         assert_writable(config, path)
@@ -196,17 +206,17 @@ def stage(
             if not old_name:
                 result.problems.append(f"{bundle.symbol.name} declares no symbol")
             else:
-                text, changed = sexpr.rename_symbol(text, old_name, name)
+                text, changed = sexpr.rename_symbol(text, old_name, symbol_stem)
                 if not changed:
                     result.problems.append(
                         f"could not rename symbol {old_name!r} in {bundle.symbol.name}"
                     )
                 text, field_changed = sexpr.set_footprint_field(
-                    text, f"{config.part_footprints.nickname}:{name}"
+                    text, f"{config.part_footprints.nickname}:{footprint_stem}"
                 )
                 if not field_changed:
                     result.problems.append(
-                        f"{bundle.symbol.name} has no Footprint field to point at {name}"
+                        f"{bundle.symbol.name} has no Footprint field to point at {footprint_stem}"
                     )
                 result.files.append(
                     StagedFile(
@@ -214,7 +224,7 @@ def stage(
                         bundle.symbol,
                         symbol_target,
                         "copy",
-                        note=f"symbol {old_name} → {name}",
+                        note=f"symbol {old_name} → {symbol_stem}",
                     )
                 )
                 if apply:
@@ -224,7 +234,7 @@ def stage(
     # -- footprint ----------------------------------------------------
     if bundle.footprint is None:
         result.problems.append(
-            "the bundle has no footprint; the row cannot reference Footprint:" + name
+            "the bundle has no footprint; the row cannot reference Footprint:" + footprint_stem
         )
     elif not bundle.footprint.is_file():
         result.problems.append(f"the bundle's footprint is missing: {bundle.footprint}")
@@ -234,12 +244,12 @@ def stage(
         )
     else:
         text = bundle.footprint.read_text(encoding="utf-8-sig", errors="replace")
-        text, changed = sexpr.rename_footprint(text, name)
+        text, changed = sexpr.rename_footprint(text, footprint_stem)
         if not changed:
             result.problems.append(f"{bundle.footprint.name} has no footprint header")
         if bundle.model is not None:
             text, model_changed = sexpr.set_model_path(
-                text, config.model_reference(name)
+                text, config.model_reference(footprint_stem)
             )
             if not model_changed:
                 result.problems.append(

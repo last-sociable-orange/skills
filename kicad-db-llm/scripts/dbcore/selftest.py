@@ -7,7 +7,10 @@ Everything the skill claims is mechanical, so it can be asserted:
 * classification maps a description/package to the expected class;
 * a standard symbol is only chosen when its pins and pin *roles* match;
 * staging renames the symbol, the footprint and the model reference;
-* verification notices a reference that does not resolve.
+* verification notices a reference that does not resolve, and one that resolves to
+  another part's file;
+* a row follows the file on disk when the file's name is not the constructed one;
+* ``repair`` rewrites the two reference columns and nothing else.
 
 The fixture library is synthetic and lives in a temporary directory — it is test
 data, never a source of geometry claims about a real part.
@@ -149,6 +152,28 @@ def build_tree(root: Path) -> Path:
         encoding="utf-8",
     )
     (libs / "Step" / "IC_TEST001.stp").write_text("ISO-10303-21;\n", encoding="utf-8")
+
+    # The staged name is not always the name built from the MPN: the worker names a
+    # file after the full product number, the type prefix can differ per library, and
+    # a package suffix may be part of the footprint's name. The rows below exist to
+    # prove the row follows the file (mapping.check_alignment, check_repair).
+    (libs / "Symbol" / "Symbol" / "IC_ALU123.kicad_sym").write_text(
+        _library(_symbol("IC_ALU123", "U", [("1", "IN"), ("2", "OUT")])), encoding="utf-8"
+    )
+    (libs / "Footprint" / "Footprint.pretty" / "SW_ALU123.kicad_mod").write_text(
+        _footprint("SW_ALU123", ["1", "2"]), encoding="utf-8"
+    )
+    (libs / "Symbol" / "Symbol" / "IC_ALU456.kicad_sym").write_text(
+        _library(_symbol("IC_ALU456", "U", [("1", "IN"), ("2", "OUT")])), encoding="utf-8"
+    )
+    (libs / "Footprint" / "Footprint.pretty" / "IC_ALU456_VSSOP-8.kicad_mod").write_text(
+        _footprint("IC_ALU456_VSSOP-8", ["1", "2"]), encoding="utf-8"
+    )
+    for variant in ("A", "B"):
+        (libs / "Symbol" / "Symbol" / f"IC_AMB1_{variant}.kicad_sym").write_text(
+            _library(_symbol(f"IC_AMB1_{variant}", "U", [("1", "IN"), ("2", "OUT")])),
+            encoding="utf-8",
+        )
     return libs
 
 
@@ -494,12 +519,129 @@ def check_verify(config: Config, root: Path) -> None:
     bad.set("KicadSymbolLibrary", "Symbol:NOPE")
     bad.set("KicadFootprintLibrary", "Footprint:NOPE")
     schema.insert_record(connection, bad)
+    # a row that names a shortened part number while the tree holds the full one —
+    # the defect verify must name and repair must fix
+    stale = schema.Record()
+    stale.set("ManufacturerProductNumber", "ALU123")
+    stale.set("KicadSymbolLibrary", "Symbol:IC_ALU12")
+    stale.set("KicadFootprintLibrary", "Footprint:SW_ALU12")
+    schema.insert_record(connection, stale)
+    # a reference that resolves — to another part's file. KiCad would place the wrong
+    # part silently, so verify has to say so instead of reporting "resolved".
+    wrong = schema.Record()
+    wrong.set("ManufacturerProductNumber", "ALU456")
+    wrong.set("KicadSymbolLibrary", "Symbol:IC_ALU123")
+    wrong.set("KicadFootprintLibrary", "Footprint:SW_ALU123")
+    schema.insert_record(connection, wrong)
+    # a reference that resolves to a file whose name carries no part number, with no
+    # better candidate: a warning for a human, not a failed run
+    shared = schema.Record()
+    shared.set("ManufacturerProductNumber", "FAM1")
+    shared.set("KicadSymbolLibrary", "Symbol:IC_ALU123")
+    shared.set("KicadFootprintLibrary", "Standard:R_0603")
+    schema.insert_record(connection, shared)
     connection.close()
 
     result = runner.verify(config, LibrarySet(config))
-    assert result.rows == 2, result.rows
-    assert [item.mpn for item in result.problems] == ["BAD"], result.problems
-    assert result.ok == 1
+    assert result.rows == 5, result.rows
+    assert [item.mpn for item in result.problems] == ["BAD", "ALU123", "ALU456"], result.problems
+    assert [item.mpn for item in result.warnings] == ["FAM1"], result.warnings
+    assert result.ok == 2
+
+    stale_problems = " ".join(result.problems[1].problems)
+    assert "IC_ALU123" in stale_problems, stale_problems
+    assert "SW_ALU123" in stale_problems, stale_problems
+    assert "repair rewrites only this column" in stale_problems, stale_problems
+
+    wrong_problems = " ".join(result.problems[2].problems)
+    assert "does not carry" in wrong_problems, wrong_problems
+    assert "IC_ALU456_VSSOP-8" in wrong_problems, wrong_problems
+
+    shared_warning = " ".join(result.warnings[0].warnings)
+    assert "check that this is the file for this part" in shared_warning, shared_warning
+
+
+def check_alignment(config: Config) -> None:
+    """A row names the file on disk, not the name built from the MPN."""
+    libs = LibrarySet(config)
+
+    # same part number, different type prefix per library (IC_ symbol, SW_ footprint)
+    ic = decide(
+        part(mpn="ALU123", lcsc="C900020", category="Integrated Circuits",
+             description="IC OPAMP GP 1 CIRCUIT", package="SOT-23-5"),
+        BomLine(lcsc="C900020", mpn="ALU123"), libs, mode="auto",
+    )
+    assert ic.symbol == "Symbol:IC_ALU123", ic.symbol
+    assert ic.footprint == "Footprint:SW_ALU123", ic.footprint
+    assert ic.ok, ic.blockers
+    assert any("SW_ALU123" in line for line in ic.evidence), ic.evidence
+
+    # a package suffix in the footprint's file name is still this part's file
+    ic2 = decide(
+        part(mpn="ALU456", lcsc="C900021", category="Integrated Circuits",
+             description="IC OPAMP GP 1 CIRCUIT", package="VSSOP-8"),
+        BomLine(lcsc="C900021", mpn="ALU456"), libs, mode="auto",
+    )
+    assert ic2.footprint == "Footprint:IC_ALU456_VSSOP-8", ic2.footprint
+    assert ic2.symbol == "Symbol:IC_ALU456", ic2.symbol
+    assert ic2.ok, ic2.blockers
+
+    # two files carry the part number: no guess, and a warning names both
+    ambiguous = decide(
+        part(mpn="AMB1", lcsc="C900022", category="Integrated Circuits",
+             description="IC OPAMP GP 1 CIRCUIT", package="SOT-23-5"),
+        BomLine(lcsc="C900022", mpn="AMB1"), libs, mode="auto",
+    )
+    assert not ambiguous.ok
+    assert any("IC_AMB1_A" in text and "IC_AMB1_B" in text for text in ambiguous.warnings), (
+        ambiguous.warnings
+    )
+
+
+def check_repair(config: Config, root: Path) -> None:
+    """``repair`` rewrites the two reference columns and nothing else."""
+    from . import runner
+
+    repair_config = Config(data={**config.data, "database": str(root / "repair.db")})
+    connection = schema.open_database(repair_config.database)
+    stale = schema.Record()
+    stale.set("ManufacturerProductNumber", "ALU123")
+    stale.set("Value", "10k")  # a hand-reviewed column: repair must leave it alone
+    stale.set("KicadSymbolLibrary", "Symbol:IC_ALU12")
+    stale.set("KicadFootprintLibrary", "Footprint:SW_ALU12")
+    schema.insert_record(connection, stale)
+    orphan = schema.Record()
+    orphan.set("ManufacturerProductNumber", "NOPART")
+    orphan.set("KicadSymbolLibrary", "Symbol:NOPE123")
+    orphan.set("KicadFootprintLibrary", "Standard:R_0603")
+    schema.insert_record(connection, orphan)
+    connection.close()
+
+    libs = LibrarySet(repair_config)
+    preview = runner.repair(repair_config, libs, apply=False)
+    assert len(preview.fixes) == 2, preview
+    assert preview.written == 0, preview.written
+    connection = schema.open_database(repair_config.database, create=False)
+    untouched = schema.find_by_mpn(connection, "ALU123")
+    connection.close()
+    assert untouched is not None and untouched.values["KicadSymbolLibrary"] == "Symbol:IC_ALU12"
+
+    applied = runner.repair(repair_config, libs, apply=True)
+    assert applied.written == 2, applied.written
+    connection = schema.open_database(repair_config.database, create=False)
+    repaired = schema.find_by_mpn(connection, "ALU123")
+    connection.close()
+    assert repaired is not None
+    assert repaired.values["KicadSymbolLibrary"] == "Symbol:IC_ALU123", repaired.values
+    assert repaired.values["KicadFootprintLibrary"] == "Footprint:SW_ALU123", repaired.values
+    assert repaired.values["Value"] == "10k", "repair must not touch other columns"
+
+    # a part with no file at all is reported, never guessed
+    assert [item.mpn for item in applied.unresolved] == ["NOPART"], applied.unresolved
+
+    # and the repaired row now passes verify
+    result = runner.verify(repair_config, libs)
+    assert [item.mpn for item in result.problems] == ["NOPART"], result.problems
 
 
 def check_commit(config: Config, root: Path) -> None:
@@ -729,6 +871,8 @@ def run(workdir: str | Path | None = None) -> int:
         checks.append(("mapping", lambda: check_mapping(config)))
         checks.append(("stage", lambda: check_stage(config, root)))
         checks.append(("verify", lambda: check_verify(config, root)))
+        checks.append(("alignment", lambda: check_alignment(config)))
+        checks.append(("repair", lambda: check_repair(config, root)))
         checks.append(("commit", lambda: check_commit(config, root)))
         checks.append(("cli", lambda: check_cli(libs, root)))
         checks.append(("payload shapes", check_payload_shapes))

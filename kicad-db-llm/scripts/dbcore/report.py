@@ -13,7 +13,7 @@ from typing import Any
 from .config import Config
 from .mapping import Mapping
 from .parts import BomLine
-from .runner import CommitSummary, Outcome, VerifyReport
+from .runner import CommitSummary, Outcome, RepairReport, VerifyReport
 
 
 def _table(headers: list[str], rows: list[list[str]], *, limits: list[int] | None = None) -> str:
@@ -226,6 +226,56 @@ def verify_json(report: VerifyReport) -> dict[str, Any]:
             for item in report.warnings
         ],
         "notes": report.notes,
+    }
+
+
+def repair_text(report: RepairReport) -> str:
+    broken = len({item.rowid for item in report.unresolved})
+    lines = [
+        f"rows: {report.rows}   references to repair: {len(report.fixes)}   "
+        f"rows left untouched: {broken}"
+    ]
+    if report.fixes:
+        lines.append("")
+        lines.append(
+            "References that will follow the file on disk:" if report.dry_run
+            else "References rewritten:"
+        )
+        for fix in report.fixes:
+            lines.append(f"  row {fix.rowid}  {fix.mpn}")
+            lines.append(f"      {fix.column}: {fix.before}  ->  {fix.after}")
+    if report.unresolved:
+        lines.append("")
+        lines.append("Left untouched (no single file to point at):")
+        for item in report.unresolved:
+            lines.append(f"  row {item.rowid}  {item.mpn}")
+            for text in item.problems:
+                lines.append(f"      {text}")
+    if report.dry_run and report.fixes:
+        lines.append("")
+        lines.append("dry run: nothing written. Run the same command without --dry-run.")
+    return "\n".join(lines)
+
+
+def repair_json(report: RepairReport) -> dict[str, Any]:
+    return {
+        "rows": report.rows,
+        "dry_run": report.dry_run,
+        "written": report.written,
+        "fixes": [
+            {
+                "rowid": fix.rowid,
+                "mpn": fix.mpn,
+                "column": fix.column,
+                "before": fix.before,
+                "after": fix.after,
+            }
+            for fix in report.fixes
+        ],
+        "unresolved": [
+            {"rowid": item.rowid, "mpn": item.mpn, "problems": item.problems}
+            for item in report.unresolved
+        ],
     }
 
 

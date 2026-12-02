@@ -18,7 +18,7 @@ which footprint**. It does that from the files on disk, never from a guess.
 | Rule | How the skill enforces it |
 |---|---|
 | **Passives use the standard library.** Resistor, capacitor, inductor, ferrite bead, fuse, NTC, crystal. | Candidate names come from `Symbol/Standard/Standard.kicad_sym` and `Footprint/Standard.pretty`. A candidate is only used when its **pins exist on the footprint** and — for anything polarised or with named pins — when the **downloaded symbol's own pin names agree** (`1=A 2=K`, `1=+ 2=−`, `1=G 2=S 3=D`, …). Otherwise it falls back and says why. |
-| **Actives use the downloaded files.** ICs, connectors, switches, modules. | No standard candidate is ever proposed for them; the row points at `Symbol/<TYPE>_<MPN>` and `Footprint/<TYPE>_<MPN>`, which must exist. |
+| **Actives use the downloaded files.** ICs, connectors, switches, modules. | No standard candidate is ever proposed for them; the row points at the downloaded symbol and footprint *by the name of the file on disk* (`Symbol/<stem>`, `Footprint/<stem>`), which must exist and carry the part's full number. |
 
 `Standard.kicad_sym` and `Standard.pretty` are **read-only** for this skill
 (`assert_writable` refuses them). Downloaded material goes where the worker agent
@@ -29,7 +29,7 @@ puts it: one symbol per file in `Symbol/Symbol/`, one footprint per file in
 
 ```bash
 python skills/kicad-db-llm/scripts/kicad_db.py check
-python skills/kicad-db-llm/scripts/kicad_db.py selftest      # offline, 11 checks
+python skills/kicad-db-llm/scripts/kicad_db.py selftest      # offline, 13 checks
 python skills/kicad-db-llm/scripts/kicad_db.py catalog        # standard library + mapping table
 ```
 
@@ -68,7 +68,8 @@ absolute (`C:/…`, `C:\…`, `/posix`, `\\server\share`) is refused from a file
    python skills/lcsc-libs/scripts/lcsc_libs.py --out <project>/WIP fetch C25804 C8734
    ```
 3. **Worker agent organises the files** into `kicad_lib/` (its naming:
-   `<ProductType>_<FullProductNumber>`). Verify it wrote what the row will point at:
+   `<ProductType>_<FullProductNumber>`, which need not equal the store's MPN — the
+   row follows the file). Verify it wrote what the row will point at:
    ```bash
    python skills/kicad-db-llm/scripts/kicad_db.py verify
    ```
@@ -88,6 +89,57 @@ absolute (`C:/…`, `C:\…`, `/posix`, `\\server\share`) is refused from a file
    ```
 7. **Verify** the database against the tree, then register nothing: the
    `.kicad_dbl` is read-only for this skill.
+   ```bash
+   python skills/kicad-db-llm/scripts/kicad_db.py verify
+   ```
+8. **Repair** anything `verify` reports, before any schematic is built from the
+   database (dry run first):
+   ```bash
+   python skills/kicad-db-llm/scripts/kicad_db.py repair --dry-run
+   python skills/kicad-db-llm/scripts/kicad_db.py repair
+   ```
+
+## Double-check the row against the tree
+
+A row is correct only when **both** reference columns name a file that exists **and**
+that file carries the row's part number:
+
+| Column | Must resolve to | Must carry |
+|---|---|---|
+| `KicadSymbolLibrary` | `Symbol/<stem>.kicad_sym` (or `Standard:…`) | the row's MPN |
+| `KicadFootprintLibrary` | `Footprint/Footprint.pretty/<stem>.kicad_mod` (or `Standard:…`) | the row's MPN |
+
+The stem is **not** always `<TYPE>_<MPN>`. The worker stages a file under the
+datasheet's **full product number**, the storefront's MPN can be the abbreviated
+ordering code, the type prefix can differ per library (`IC_TPP053010-S56R` symbol
+beside `SW_TPP053010-S56R` footprint), and a footprint's stem may carry a package
+suffix (`IC_LSF0102DCUR_VSSOP-8`). So:
+
+- **`plan` / `add`** already do the check for a part they are about to write: when the
+  tree holds this part's symbol or footprint under another name, the row follows the
+  **file** and the `evidence:` line says so. The constructed name is used only when no
+  file exists yet; if two files carry the part number the line carries a `WARNING:`
+  naming both, and nothing is guessed.
+- **`verify`** runs the check over *every* row, and reports both ways it can fail:
+
+  ```
+  row 45  GH1.25mm-3P-WT
+      Symbol:CON_GH1.25-3P-WT: missing …/CON_GH1.25-3P-WT.kicad_sym; the tree has
+      CON_GH1.25mm-3P-WT for this part — point the row at it (repair rewrites only this column)
+  ```
+
+  A reference that *resolves* but reaches a file for another part is reported as
+  `resolves, but that name does not carry this row's part number` — KiCad would place
+  the wrong part silently, which is worse than a missing one. When the tree also holds
+  no file that carries the part number, that line is a **warning** instead of a problem:
+  the name may be a shared family file that only a human can judge.
+- **`repair`** fixes exactly those two columns to the file on disk. It never touches
+  `Value`, price, parameters or any other column, and it never renames a file. A part
+  with no file, or with more than one candidate file, is left alone and reported —
+  the fix for those is a download/stage, or an explicit `--symbol`/`--footprint`.
+
+Never rename a staged file backwards to match a stale row: the file name is the
+worker's full part number, and other rows and footprints reference it.
 
 ## Commands
 
@@ -100,6 +152,7 @@ absolute (`C:/…`, `C:\…`, `/posix`, `\\server\share`) is refused from a file
 | `add <part>` | **yes** | one part from the command line; `--dry-run` to preview, `--bundle DIR --auto-stage` to stage its files first, `--report FILE` to file the table |
 | `stage <part> --bundle DIR` | **yes** | copy/rename bundle files into the tree; `--dry-run` |
 | `verify` | no | check every row's symbol/footprint/model against the files |
+| `repair` | **yes** | rewrite only the two reference columns to the files on disk; `--dry-run` |
 | `show <mpn\|C…>` | no | print one row |
 | `selftest` | no | offline checks in a scratch folder |
 
@@ -163,7 +216,8 @@ whole batch.
 ## What lands in a row
 
 `ID` = `<store category>/<MPN>`, `ManufacturerProductNumber` = MPN (the key KiCad
-and the GUI upsert use), `KicadSymbolLibrary`/`KicadFootprintLibrary` = `Lib:Name`,
+and the GUI upsert use), `KicadSymbolLibrary`/`KicadFootprintLibrary` = `Lib:<file
+stem>` (the name of the file on disk — see *Double-check the row against the tree*),
 `UnitPrice` = `price@qty/…` (largest quantity first, the layout the existing
 database uses), the 32 `ParamNN`/`ValueNN` pairs from the store, unused slots `-`.
 Full column table: [`references/components-db.md`](references/components-db.md).
@@ -172,13 +226,21 @@ Full column table: [`references/components-db.md`](references/components-db.md).
 
 ```bash
 python skills/kicad-db-llm/scripts/kicad_db.py verify
+python skills/kicad-db-llm/scripts/kicad_db.py repair --dry-run
 ```
 
-Reports rows whose symbol or footprint does not resolve, whose symbol file declares
-a different name than the row references, or whose footprint points at a missing
-STEP file. It also lists duplicate MPNs. On the database that shipped with this
-workspace it found 20 pre-existing broken references (renamed symbols, MPNs with a
-`/` in them) — that is the kind of error the check exists for.
+`verify` reports rows whose symbol or footprint does not resolve, whose symbol file
+declares a different name than the row references, whose reference resolves to a file
+for **another** part number, or whose footprint points at a missing STEP file. It also
+lists duplicate MPNs. A reference that resolves but whose name cannot be tied to the
+row's part number is a **warning** when the tree holds no alternative — a shared family
+file may be deliberate. Every unresolved reference is followed by the file the tree
+does have for that part number, which is what `repair` then writes. On the database
+that shipped with this workspace it found 20 pre-existing broken references (renamed
+symbols, MPNs with a `/` in them) — that is the kind of error the check exists for.
+
+`repair` fixes exactly the two reference columns and nothing else. It never invents a
+name: a part with no candidate file, or with several, is left as it is and reported.
 
 ## Limits
 
@@ -190,6 +252,9 @@ workspace it found 20 pre-existing broken references (renamed symbols, MPNs with
   a human decision, or keep the downloaded symbol).
 - **Symbol fit is checked, not simulated.** Pin/pad numbers and pin *roles* are
   compared; whether the body is pretty, or the land pattern good, is not judged.
+- **`repair` matches names, it does not read schematics.** It trusts the row's MPN to
+  say which part is wanted and the folder to say what that part's files are called; a
+  row whose MPN itself is wrong cannot be fixed by it.
 - **One nickname convention per tree.** Defaults are `Standard`, `Symbol`,
   `Footprint` for `Symbol/Standard/Standard.kicad_sym`, `Symbol/Symbol/`,
   `Footprint/Footprint.pretty/`. A tree that registers every `.kicad_sym` as its own
@@ -205,6 +270,9 @@ workspace it found 20 pre-existing broken references (renamed symbols, MPNs with
 | `'libs_root' must be a project-relative path` | the config file holds an absolute path — replace it with `"kicad_lib"`; absolute belongs on the command line only |
 | `the lcsc-parts skill is not at …` | `--detail-json parts.json`, or set `lcsc_parts` in the config |
 | `BLOCKED … does not exist` | the files are still in the bundle: `stage <part> --bundle DIR`, then re-apply |
+| `verify`: `the tree has <FULL_NAME> for this part` | the row names a shortened part number — `repair --dry-run`, read it, then `repair` |
+| `verify`: `resolves, but that name does not carry this row's part number` | the row points at another part's file — `repair` rewrites it; if it reports several candidates, choose with `--symbol`/`--footprint` on `add` |
+| `repair`: `no file in the folder carries <MPN>` | download and stage the part first; the row keeps its old reference meanwhile |
 | `declares symbol 'X', not 'Y'` | the file and the symbol inside disagree; staging renames both, a hand-edited file needs its `(symbol "…")` fixed |
 | `pins [1,2] do not match the footprint pads [1,2,3]` | wrong part variant or wrong override |
 | `standard symbol … rejected: pin roles disagree` | the part's pinout differs from the standard symbol — keep the downloaded one |
@@ -218,7 +286,14 @@ workspace it found 20 pre-existing broken references (renamed symbols, MPNs with
   symbol edit changes every design that uses it.
 - **Do** read the `evidence:` lines when a part class looks wrong; the fix is a BOM
   `type`/`symbol`/`footprint` override, not an edit to the library.
-- **Do** run `verify` after a batch; it catches pre-existing damage too.
-- **Don't** invent a symbol/footprint name to make a row insert — a row that KiCad
-  cannot resolve is worse than a missing row.
+- **Do** run `verify` after a batch and `repair` when it names a file; it catches
+  pre-existing damage too.
+- **Do** let the DB follow the staged files. If a row and a file disagree, the file
+  name is the truth (it carries the full part number); `repair` is how the row catches
+  up.
+- **Don't** invent a symbol/footprint name, or shorten an existing one, to make a row
+  insert — a row that KiCad cannot resolve is worse than a missing row, and a row that
+  resolves to the wrong part is worse than both.
+- **Don't** rename a staged file to match a stale row — the footprint's model path and
+  other rows reference that name.
 - **Don't** hand-edit the 80-column schema or the `.kicad_dbl`.
